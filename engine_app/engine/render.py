@@ -5,6 +5,9 @@ from PIL import ImageFont
 from . import gfx
 from .scene import compose
 
+# ffmpeg auto-uses as many threads as the host has cores; on shared hosts that can mean 60+ threads and
+# hundreds of MB. Keep it small (1 thread = ~125 MB, 64 threads = ~650 MB). Raise with FFMPEG_THREADS on big machines.
+FFMPEG_THREADS = os.environ.get("FFMPEG_THREADS", "1")
 W, H = 1280, 720
 VB = "0 0 680 383"
 BUNDLED_FONT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts", "DejaVuSans-Bold.ttf")
@@ -103,10 +106,12 @@ def render_beat(job):
     fc = ("[1:v]format=rgba[s];[2:v]format=rgba,fade=t=in:st=0.05:d=0.25:alpha=1[h];[0:v][s]overlay=shortest=1[a];"
           "[a][h]overlay=x=0:y='-18*max(0,1-t/0.3)':eval=frame:shortest=1,fps=30,tpad=stop_mode=clone:stop_duration=0.5[o]")
     tmp = out + ".tmp.mp4"
-    cmd = ["ffmpeg", "-y", "-v", "error", "-loop", "1", "-framerate", str(fps), "-t", f"{D:.3f}", "-i", bg,
-           "-f", "image2pipe", "-c:v", "png", "-framerate", str(fps), "-i", "-",
-           "-loop", "1", "-framerate", str(fps), "-t", f"{D:.3f}", "-i", hl,
-           "-filter_complex", fc, "-map", "[o]", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast",
+    th = FFMPEG_THREADS
+    cmd = ["ffmpeg", "-y", "-v", "error", "-filter_threads", th, "-filter_complex_threads", th,
+           "-threads", th, "-loop", "1", "-framerate", str(fps), "-t", f"{D:.3f}", "-i", bg,
+           "-threads", th, "-f", "image2pipe", "-c:v", "png", "-framerate", str(fps), "-i", "-",
+           "-threads", th, "-loop", "1", "-framerate", str(fps), "-t", f"{D:.3f}", "-i", hl,
+           "-filter_complex", fc, "-map", "[o]", "-c:v", "libx264", "-threads", th, "-pix_fmt", "yuv420p", "-preset", "veryfast",
            "-crf", "20", "-r", "30", "-t", f"{D:.3f}", "-f", "mp4", tmp]
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     for fi in range(int(D * fps)):
