@@ -25,6 +25,7 @@ except OSError:
     os.makedirs(DATA, exist_ok=True)
 MAX_CHARS = int(os.environ.get("MAX_SCRIPT_CHARS", "30000"))
 PROCS = max(1, min(int(os.environ.get("WORKER_PROCS", "1")), 8))   # parallel render processes (1 per CPU core; each needs ~300 MB RAM)
+FPS = max(6, min(int(os.environ.get("WORKER_FPS", "24")), 30))      # lower = faster renders (15 is a good free-plan setting)
 AUDIO_CACHE = os.path.join(DATA, "_audio_cache")                  # voice clips are reused across jobs
 ID_RE = re.compile(r"[0-9a-f]{32}")
 FILES = {"video.mp4", "captions.srt", "voiceover.wav", "specs.json"}
@@ -174,7 +175,7 @@ def create(j: JobIn, x_token: str = Header(None)):
     os.makedirs(out)
     sp = os.path.join(out, "script.txt")
     open(sp, "w", encoding="utf-8").write(script)
-    cmd = [sys.executable, "-u", "run.py", sp, "--out", out, "--tts", j.provider, "--workers", str(PROCS), "--cache-dir", AUDIO_CACHE]
+    cmd = [sys.executable, "-u", "run.py", sp, "--out", out, "--tts", j.provider, "--workers", str(PROCS), "--fps", str(FPS), "--cache-dir", AUDIO_CACHE]
     if j.provider in ("fish", "elevenlabs"):
         if j.voice.strip():
             cmd += ["--voice", j.voice.strip()[:80]]
@@ -215,12 +216,13 @@ def status(job_id: str, x_token: str = Header(None)):
         exp = int(time.time()) + 3600
         for name in sorted(FILES):
             if os.path.exists(os.path.join(out, name)):
-                res["downloads"].append({"name": name, "url": f"/download/{job_id}/{name}?exp={exp}&sig={sign(job_id, name, exp)}"})
+                u = f"/download/{job_id}/{name}?exp={exp}&sig={sign(job_id, name, exp)}"
+                res["downloads"].append({"name": name, "url": u, "view": u + "&inline=1"})
     return res
 
 
 @app.get("/download/{job_id}/{name}")
-def download(job_id: str, name: str, exp: int, sig: str):
+def download(job_id: str, name: str, exp: int, sig: str, inline: int = 0):
     if not re.fullmatch(r"[0-9a-f]{32}", job_id) or name not in FILES:
         raise HTTPException(404, "not found")
     if exp < time.time() or not hmac.compare_digest(sig, sign(job_id, name, exp)):
@@ -228,4 +230,4 @@ def download(job_id: str, name: str, exp: int, sig: str):
     path = os.path.join(DATA, job_id, name)
     if not os.path.exists(path):
         raise HTTPException(404, "not found")
-    return FileResponse(path, filename=name)
+    return FileResponse(path, filename=name, content_disposition_type="inline" if inline else "attachment")
