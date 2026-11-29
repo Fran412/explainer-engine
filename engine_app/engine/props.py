@@ -283,10 +283,52 @@ def crane(cx, cy, s, label="", t=0):
     return o + _lab(cx, cy, s, label, 70)
 
 
+def email(cx, cy, s, label="", t=0):
+    o = rect(cx - 48 * s, cy - 32 * s, 96 * s, 64 * s, PANEL2)
+    o += line(cx - 48 * s, cy - 32 * s, cx, cy + 6 * s, INK, 3) + line(cx + 48 * s, cy - 32 * s, cx, cy + 6 * s, INK, 3)
+    b = 1 + 0.15 * math.sin(t * 5)
+    o += grp(circ(cx + 44 * s, cy - 32 * s, 9 * s, ORG, EDGE, 2), s=b, cx=cx + 44 * s, cy=cy - 32 * s)
+    return o + _lab(cx, cy, s, label, 58)
+
+
+def spreadsheet(cx, cy, s, label="", t=0):
+    o = ""
+    fill = int(t * 3) % 17
+    for r in range(4):
+        for c in range(4):
+            idx = r * 4 + c
+            o += rect(cx - 44 * s + c * 22 * s, cy - 40 * s + r * 20 * s, 22 * s, 20 * s, ORG if idx < fill else (PANEL3 if r == 0 else PANEL2), INK, 2)
+    return o + _lab(cx, cy, s, label, 62)
+
+
+def node(cx, cy, s, label="node", t=0):
+    glow = 0.5 + 0.5 * math.sin(t * 3)
+    o = grp(rect(cx - 50 * s, cy - 28 * s, 100 * s, 56 * s, ORG, EDGE, 3), alpha=0.25 + 0.2 * glow, s=1.06, cx=cx, cy=cy)
+    o += rect(cx - 46 * s, cy - 26 * s, 92 * s, 52 * s, PANEL)
+    o += circ(cx - 50 * s, cy, 6 * s, ORG, EDGE, 2) + circ(cx + 50 * s, cy, 6 * s, ORG, EDGE, 2)
+    return o + txt(cx, cy + 5 * s, label, min(17 * s, 120 / max(len(label), 1) * s * 1.4))
+
+
+def chat(cx, cy, s, label="", t=0):
+    o = poly([(cx - 46 * s, cy - 34 * s), (cx + 46 * s, cy - 34 * s), (cx + 46 * s, cy + 22 * s), (cx - 14 * s, cy + 22 * s), (cx - 30 * s, cy + 42 * s), (cx - 28 * s, cy + 22 * s), (cx - 46 * s, cy + 22 * s)], PANEL2)
+    for i in range(3):
+        o += circ(cx - 18 * s + i * 18 * s, cy - 6 * s, 5 * s, ORG if int(t * 3) % 3 == i else INK, INK, 1)
+    return o + _lab(cx, cy, s, label, 64)
+
+
+def robot(cx, cy, s, label="", t=0):
+    blink = 1 if int(t * 2) % 7 else 0.2
+    o = line(cx, cy - 34 * s, cx, cy - 50 * s, INK, 4) + circ(cx, cy - 54 * s, 6 * s, ORG, EDGE, 2)
+    o += rect(cx - 36 * s, cy - 34 * s, 72 * s, 58 * s, PANEL) + rect(cx - 22 * s, cy + 24 * s, 44 * s, 22 * s, PANEL2)
+    o += grp(circ(cx - 14 * s, cy - 12 * s, 7 * s, ORG, EDGE, 2) + circ(cx + 14 * s, cy - 12 * s, 7 * s, ORG, EDGE, 2), alpha=blink)
+    o += line(cx - 14 * s, cy + 8 * s, cx + 14 * s, cy + 8 * s, INK, 3)
+    return o + _lab(cx, cy, s, label, 66)
+
+
 PROPS = {f.__name__: f for f in [
     building, chip, bolt, coin, moneybag, stackcoins, eye, magnifier, cloud, document, newspaper, globe, rocket,
     trophy, scale, datacentre, laptop, phone, bank, house, car, factory, clock, lightbulb, gear, shield, lock,
-    question, exclaim, check, cross, fire, heart, balloon, tag, calendar, person, crane]}
+    question, exclaim, check, cross, fire, heart, balloon, tag, calendar, person, crane, email, spreadsheet, node, chat, robot]}
 
 PROP_DOC = {
     "building": "company / office / headquarters", "chip": "processor, GPU, semiconductor",
@@ -304,5 +346,7 @@ PROP_DOC = {
     "check": "confirmed, correct, success", "cross": "wrong, blocked, removed, no", "fire": "danger, hot, urgent",
     "heart": "love, care, health", "balloon": "bubble, inflating, hype (label shows inside)", "tag": "price, label (label inside)",
     "calendar": "date, schedule (label = the date)", "person": "a person, customer, investor, staff",
-    "crane": "construction, building projects",
+    "crane": "construction, building projects", "email": "email, mail, newsletter, confirmation email",
+    "spreadsheet": "spreadsheet, table of data, records, rows filling up", "node": "workflow step / automation node (label inside, e.g. 'Trigger')",
+    "chat": "message, chat, customer messages, chatbot", "robot": "AI agent, AI model, bot, automation assistant",
 }

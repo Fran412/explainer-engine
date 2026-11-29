@@ -132,7 +132,21 @@ def build(beats, specs, durations, audio_paths, outdir, out_name="video.mp4", fp
     os.makedirs(os.path.join(outdir, "clips"), exist_ok=True)
     with open(os.path.join(outdir, "clips", "bg.png"), "wb") as f:
         f.write(png(_svg(BG)))
-    jobs = [(i + 1, specs[i], durations[i], outdir, fps) for i in range(len(beats))]
+    jobs = []
+    for i in range(len(beats)):
+        shots = specs[i].get("shots") or [specs[i]]
+        ws = [max(0.5, float(s.get("w", 1))) for s in shots]
+        d = [durations[i] * w / sum(ws) for w in ws]
+        if min(d) < 1.2 and durations[i] >= 1.2 * len(d):      # keep every shot readable, total stays equal to the audio
+            d = [max(1.2, x) for x in d]
+            extra = sum(d) - durations[i]
+            big = [j for j, x in enumerate(d) if x > 1.2]
+            for j in big:
+                d[j] -= extra * (d[j] - 1.2) / max(sum(d[k] - 1.2 for k in big), 1e-6)
+        elif min(d) < 1.2:
+            d = [durations[i] / len(d)] * len(d)
+        for s, x in zip(shots, d):
+            jobs.append((len(jobs) + 1, s, x, outdir, fps))
     workers = workers or max(1, min(os.cpu_count() or 1, 4))
     print(f"Rendering {len(jobs)} scenes ({sum(durations):.0f}s) with {workers} worker(s)...")
     done = {}

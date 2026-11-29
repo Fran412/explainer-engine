@@ -28,6 +28,12 @@ versus=2 (two sides), chart=1 (optional extra object; uses "chart"), hero_center
 Props (use ONLY these names):
 %(props)s
 
+Each beat may also carry storyboard direction: "scene" (section title), "visual" (what the director wants to see) and
+"cues" (timed visual changes, seconds from the start of the beat). When cues exist (2 or more), return "shots": an array of
+2-5 scene specs INSTEAD of the single-scene fields, one per cue, in order. Each shot has the same fields as a normal spec plus
+"w": its weight (roughly the seconds until the next cue). Follow the visual direction as closely as the prop catalog allows;
+you cannot draw brand logos, so use a prop with a short text label instead (for example node with label "n8n").
+
 Rules:
 - The scene must visually explain what the narrator says in that beat. Pick props by meaning, not at random.
 - Never use the same layout + prop set as the previous scene. Vary layouts across the whole video.
@@ -71,6 +77,23 @@ def _headline_fix(h, text):
 
 def validate(spec, text=""):
     s = dict(spec) if isinstance(spec, dict) else {}
+    if isinstance(s.get("shots"), list) and len(s["shots"]) >= 2:
+        shots = []
+        for sh in s["shots"][:6]:
+            v = _validate_one(sh, text)
+            try:
+                v["w"] = max(0.5, min(12.0, float(sh.get("w", 1) or 1)))
+            except (TypeError, ValueError, AttributeError):
+                v["w"] = 1.0
+            shots.append(v)
+        out = {k: v for k, v in shots[0].items() if k != "w"}
+        out["shots"] = shots
+        return out
+    return _validate_one(s, text)
+
+
+def _validate_one(spec, text=""):
+    s = dict(spec) if isinstance(spec, dict) else {}
     lay = s.get("layout") if s.get("layout") in LAYOUTS else "center"
     objs = []
     for o in (s.get("objects") or [])[:LAYOUTS[lay]]:
@@ -113,7 +136,8 @@ class LLMPlanner:
         specs, recent = [], []
         for i in range(0, len(beats), self.chunk):
             part = beats[i:i + self.chunk]
-            payload = {"previous_scenes": recent[-3:], "beats": [{"n": b["id"], "text": b["text"]} for b in part]}
+            payload = {"previous_scenes": recent[-3:], "beats": [
+                {"n": b["id"], "text": b["text"], **{k: b[k] for k in ("scene", "visual", "cues") if b.get(k)}} for b in part]}
             got = None
             for attempt in range(2):
                 try:
@@ -150,6 +174,10 @@ KW = [
     (("safe", "protect", "hedge", "secure"), "shield"), (("power", "electric", "energy"), "bolt"), (("cloud",), "cloud"),
     (("process", "system", "mechanism", "works"), "gear"), (("house", "home", "real estate", "property"), "house"),
     (("watch", "attention", "eyes", "scrutin"), "eye"), (("balance", "fair", "verdict", "guilty"), "scale"),
+    (("email", "mail", "newsletter"), "email"), (("spreadsheet", "cells", "records", "sheet"), "spreadsheet"),
+    (("workflow", "trigger", "node", "automation", "automate"), "node"), (("message", "chat", "chatbot", "support request"), "chat"),
+    (("ai ", "agent", "model", "bot"), "robot"), (("calendar", "reminder", "schedule"), "calendar"), (("app ", "apps", "window", "editor", "code", "developer", "javascript", "python", "api"), "laptop"),
+    (("server", "self-hosted", "hosted"), "datacentre"), (("checkmark", "approved", "success", "done"), "check"), (("error", "mistake", "wrong", "fail"), "cross"),
     (("price", "cost", "cheap", "expensive"), "tag"), (("phone", "message", "notification"), "phone"), (("no ", "not ", "never", "without"), "cross"),
 ]
 STOP = set("the a an and or but of to in on at for with from by is are was were be been it its this that these those you your we our they their he she i as so if then than when what which who how why not no do does did have has had will would can could should may might just very also".split())
@@ -159,58 +187,75 @@ class HeuristicPlanner:
     CYCLE = ["hero_scene", "split", "row3", "center", "flow", "versus", "hero_center"]
 
     def plan(self, beats, offset_specs=None):
-        specs, last, k = [], None, 0
+        st = {"last": None, "k": 0}
+        out = []
         for b in beats:
-            text = b["text"]
-            low = " " + text.lower() + " "
-            props = []
-            for keys, p in KW:
-                if any(w in low for w in keys) and p not in props:
-                    props.append(p)
-            if "?" in text and "question" not in props:
-                props.insert(0, "question")
-            nums = re.findall(r"\$?\d[\d,\.]*\s?(?:billion|million|%|B|M)?", text)
-            callout = nums[0].strip() if nums else None
-            if callout:
-                callout = re.sub(r"\s*billion", "B", callout)
-                callout = re.sub(r"\s*million", "M", callout)
-            if callout and len(callout) < 2:
-                callout = None
-            lay = None
-            chart = None
-            if callout and re.search(r"grew|double|rise|rose|growth|increase|up|record|surge", low):
-                lay, chart = "chart", {"kind": "bars_up"}
-            elif callout and re.search(r"fell|drop|decline|down|collapse|lose|loss", low):
-                lay, chart = "chart", {"kind": "bars_down"}
-            elif callout and "%" in text:
-                lay, chart = "chart", {"kind": "pie", "value": float(re.search(r"(\d+(?:\.\d+)?)\s?%", text).group(1))}
-            elif len(props) >= 3:
-                lay = "row3"
-            elif len(props) == 2:
-                lay = "flow" if re.search(r"loop|cycle|ecosystem|each other|circular", low) else "split"
-            if lay is None or lay == last:
+            cues = b.get("cues") or []
+            if len(cues) >= 2:   # storyboard cues -> one shot per cue
+                total = max((b.get("end", 0) - b.get("start", 0)) if b.get("end") else 0, cues[-1]["t"] + 3)
+                shots = []
+                for i, c in enumerate(cues):
+                    nxt = cues[i + 1]["t"] if i + 1 < len(cues) else total
+                    sh = self._scene(c["text"], st)
+                    sh["w"] = max(1.0, nxt - c["t"])
+                    shots.append(sh)
+                spec = dict(shots[0])
+                spec["shots"] = shots
+                out.append(spec)
+            else:
+                out.append(self._scene(b["text"] + (" " + b["visual"] if b.get("visual") else ""), st))
+        return out
+
+    def _scene(self, text, st):
+        last, k = st["last"], st["k"]
+        low = " " + text.lower() + " "
+        props = []
+        for keys, p in KW:
+            if any(w in low for w in keys) and p not in props:
+                props.append(p)
+        if "?" in text and "question" not in props:
+            props.insert(0, "question")
+        nums = re.findall(r"\$?\d[\d,\.]*\s?(?:billion|million|%|B|M)?", text)
+        callout = nums[0].strip() if nums else None
+        if callout:
+            callout = re.sub(r"\s*billion", "B", callout)
+            callout = re.sub(r"\s*million", "M", callout)
+        if callout and len(callout) < 2:
+            callout = None
+        lay = None
+        chart = None
+        if callout and re.search(r"grew|double|rise|rose|growth|increase|up|record|surge", low):
+            lay, chart = "chart", {"kind": "bars_up"}
+        elif callout and re.search(r"fell|drop|decline|down|collapse|lose|loss", low):
+            lay, chart = "chart", {"kind": "bars_down"}
+        elif callout and "%" in text:
+            lay, chart = "chart", {"kind": "pie", "value": float(re.search(r"(\d+(?:\.\d+)?)\s?%", text).group(1))}
+        elif len(props) >= 3:
+            lay = "row3"
+        elif len(props) == 2:
+            lay = "flow" if re.search(r"loop|cycle|ecosystem|each other|circular", low) else "split"
+        if lay is None or lay == last:
+            lay = self.CYCLE[k % len(self.CYCLE)]
+            k += 1
+            if lay == last:
                 lay = self.CYCLE[k % len(self.CYCLE)]
                 k += 1
-                if lay == last:
-                    lay = self.CYCLE[k % len(self.CYCLE)]
-                    k += 1
-            need = LAYOUTS[lay]
-            fill = ["lightbulb", "gear", "globe", "eye"]
-            while len(props) < need:
-                props.append(fill[len(props) % len(fill)])
-            objs = [{"prop": p, "label": "", "motion": MOTIONS[(i + k) % 4 + 1]} for i, p in enumerate(props[:need])]
-            hero = None
-            if lay in ("hero_scene", "hero_center") or re.search(r"\byou\b|\byour\b|\bi\b", low):
-                pose = "up" if re.search(r"win|grow|record|strong|success|rocket", low) else ("shrug" if "?" in text else "fwd")
-                hero = {"pose": pose, "motion": "jump" if pose == "up" else "bob"}
-                if lay not in ("hero_scene", "hero_center", "chart", "center"):
-                    hero = None
-            link = "coins" if re.search(r"money|fund|financ|invest|pay|loan|borrow|\$", low) and need > 1 else ("arrow" if need > 1 else "none")
-            if lay == "flow" and link == "arrow":
-                link = "loop"
-            words = [w for w in re.findall(r"\$?\d[\d,\.]*[%BM]?|[A-Za-z']+", text) if w.lower() not in STOP]
-            head = " ".join(words[:4]) if words else text[:24]
-            specs.append(validate({"headline": head, "layout": lay, "objects": objs, "hero": hero, "link": link,
-                                   "chart": chart, "callout": callout}, text))
-            last = lay
-        return specs
+        need = LAYOUTS[lay]
+        fill = ["lightbulb", "gear", "globe", "eye"]
+        while len(props) < need:
+            props.append(fill[len(props) % len(fill)])
+        objs = [{"prop": p, "label": "", "motion": MOTIONS[(i + k) % 4 + 1]} for i, p in enumerate(props[:need])]
+        hero = None
+        if lay in ("hero_scene", "hero_center") or re.search(r"\byou\b|\byour\b|\bi\b", low):
+            pose = "up" if re.search(r"win|grow|record|strong|success|rocket", low) else ("shrug" if "?" in text else "fwd")
+            hero = {"pose": pose, "motion": "jump" if pose == "up" else "bob"}
+            if lay not in ("hero_scene", "hero_center", "chart", "center"):
+                hero = None
+        link = "coins" if re.search(r"money|fund|financ|invest|pay|loan|borrow|\$", low) and need > 1 else ("arrow" if need > 1 else "none")
+        if lay == "flow" and link == "arrow":
+            link = "loop"
+        words = [w for w in re.findall(r"\$?\d[\d,\.]*[%BM]?|[A-Za-z0-9']+", text) if w.lower() not in STOP]
+        head = " ".join(words[:4]) if words else text[:24]
+        st["last"], st["k"] = lay, k
+        return validate({"headline": head, "layout": lay, "objects": objs, "hero": hero, "link": link,
+                         "chart": chart, "callout": callout}, text)
