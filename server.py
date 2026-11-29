@@ -27,6 +27,16 @@ MAX_CHARS = int(os.environ.get("MAX_SCRIPT_CHARS", "30000"))
 PROCS = max(1, min(int(os.environ.get("WORKER_PROCS", "1")), 8))   # parallel render processes (1 per CPU core; each needs ~300 MB RAM)
 FPS = max(6, min(int(os.environ.get("WORKER_FPS", "24")), 30))      # lower = faster renders (15 is a good free-plan setting)
 AUDIO_CACHE = os.path.join(DATA, "_audio_cache")                  # voice clips are reused across jobs
+NICE = int(os.environ.get("WORKER_NICE", "15"))   # render runs at low priority so /health and the API stay responsive
+
+
+def _lower_priority():
+    try:
+        os.nice(NICE)
+    except Exception:
+        pass
+
+
 ID_RE = re.compile(r"[0-9a-f]{32}")
 FILES = {"video.mp4", "captions.srt", "voiceover.wav", "specs.json"}
 JOBS = {}
@@ -112,7 +122,8 @@ def run_job(job_id, cmd, env):
         scene_done = 0
         try:
             p = subprocess.Popen(cmd, cwd=ENGINE, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                 text=True, encoding="utf-8", errors="replace")
+                                 text=True, encoding="utf-8", errors="replace",
+                                 preexec_fn=_lower_priority if (os.name == "posix" and NICE) else None)
             for line in p.stdout:
                 line = line.rstrip()
                 job["log"] = (job["log"] + [line])[-60:]
