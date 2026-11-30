@@ -78,7 +78,7 @@ def main():
         if len(specs) < len(beats):
             raise SystemExit(f"{a.specs} has {len(specs)} specs for {len(beats)} beats")
     else:
-        mode = a.planner or ("llm" if os.environ.get("ANTHROPIC_API_KEY") else "heuristic")
+        mode = a.planner or ("llm" if (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("OPENAI_API_KEY")) else "heuristic")
         print(f"Planning scenes ({mode})...")
         specs = (P.LLMPlanner() if mode == "llm" else P.HeuristicPlanner()).plan(beats)
         if mode == "heuristic":
