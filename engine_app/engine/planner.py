@@ -125,12 +125,42 @@ def _validate_one(spec, text=""):
 
 # ------------------------------------------------------------------ LLM planner
 class LLMPlanner:
+    """Designs scenes with an LLM. Two protocols are supported:
+      anthropic (default)  ANTHROPIC_API_KEY, optional ANTHROPIC_BASE_URL, PLANNER_MODEL (default claude-sonnet-5-5)
+      openai-compatible    PLANNER_PROVIDER=openai, OPENAI_API_KEY, OPENAI_BASE_URL (e.g. https://agentrouter.org/v1),
+                           PLANNER_MODEL (e.g. gpt-6.2-sol). Works with any /chat/completions gateway."""
+
     def __init__(self, model=None, api_key=None, chunk=12):
-        import anthropic
-        self.client = anthropic.Anthropic(api_key=api_key or os.environ.get("ANTHROPIC_API_KEY"))
-        self.model = model or os.environ.get("PLANNER_MODEL", "claude-sonnet-5-5")
+        prov = os.environ.get("PLANNER_PROVIDER", "").lower()
+        if not prov:
+            prov = "openai" if (os.environ.get("OPENAI_API_KEY") and not os.environ.get("ANTHROPIC_API_KEY")) else "anthropic"
+        self.provider = prov
         self.chunk = chunk
         self.fallback = HeuristicPlanner()
+        if prov == "openai":
+            self.key = api_key or os.environ.get("OPENAI_API_KEY")
+            self.base = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+            self.model = model or os.environ.get("PLANNER_MODEL", "gpt-6.2-sol")
+            self.client = None
+        else:
+            import anthropic
+            kw = {"api_key": api_key or os.environ.get("ANTHROPIC_API_KEY")}
+            if os.environ.get("ANTHROPIC_BASE_URL"):
+                kw["base_url"] = os.environ["ANTHROPIC_BASE_URL"]
+            self.client = anthropic.Anthropic(**kw)
+            self.model = model or os.environ.get("PLANNER_MODEL", "claude-sonnet-5-5")
+
+    def _complete(self, system, user):
+        if self.provider == "openai":
+            import requests
+            r = requests.post(self.base + "/chat/completions", timeout=240,
+                              headers={"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"},
+                              json={"model": self.model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
+            if r.status_code != 200:
+                raise RuntimeError(f"HTTP {r.status_code}: {r.text[:300]}")
+            return r.json()["choices"][0]["message"]["content"]
+        r = self.client.messages.create(model=self.model, max_tokens=6000, system=system, messages=[{"role": "user", "content": user}])
+        return "".join(c.text for c in r.content if getattr(c, "type", "") == "text")
 
     def plan(self, beats):
         specs, recent = [], []
@@ -141,9 +171,7 @@ class LLMPlanner:
             got = None
             for attempt in range(2):
                 try:
-                    r = self.client.messages.create(model=self.model, max_tokens=6000, system=_prompt_system(),
-                                                    messages=[{"role": "user", "content": json.dumps(payload)}])
-                    raw = "".join(c.text for c in r.content if getattr(c, "type", "") == "text")
+                    raw = self._complete(_prompt_system(), json.dumps(payload))
                     raw = raw[raw.index("["): raw.rindex("]") + 1]
                     arr = json.loads(raw)
                     if isinstance(arr, list) and len(arr) == len(part):
@@ -153,7 +181,7 @@ class LLMPlanner:
                     print(f"  planner attempt {attempt + 1} failed: {e}")
             if got is None:
                 print("  falling back to heuristic planner for this chunk")
-                got = self.fallback.plan(part, offset_specs=recent)
+                got = self.fallback.plan(part)
             for b, sp in zip(part, got):
                 v = validate(sp, b["text"])
                 specs.append(v)
