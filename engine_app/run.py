@@ -58,6 +58,7 @@ def main():
     ap.add_argument("--fps", type=int, default=24)
     ap.add_argument("--workers", type=int)
     ap.add_argument("--cache-dir", help="folder for cached voice clips (default: <out>/audio_cache)")
+    ap.add_argument("--make-prompt", action="store_true", help="write out/prompt.txt (a prompt for ChatGPT/Claude that returns specs.json) and exit")
     ap.add_argument("--catalog", action="store_true")
     a = ap.parse_args()
     load_env()
@@ -71,6 +72,12 @@ def main():
     if a.limit:
         beats = beats[:a.limit]
     print(f"{len(beats)} beats")
+    if a.make_prompt:
+        from engine import promptkit
+        pp = os.path.join(a.out, "prompt.txt")
+        open(pp, "w", encoding="utf-8").write(promptkit.build_prompt(beats))
+        print("Prompt written to", pp, "- paste it into ChatGPT or Claude, then save the JSON reply as specs.json")
+        return
     json.dump(beats, open(os.path.join(a.out, "beats.json"), "w"), indent=1)
     # 1) plan
     if a.specs:
