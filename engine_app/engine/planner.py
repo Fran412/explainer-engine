@@ -123,6 +123,45 @@ def _validate_one(spec, text=""):
     return out
 
 
+def extract_specs(raw, n):
+    """Pull a list of n scene specs out of a model reply. Tolerates code fences, chatter around the JSON,
+    an object wrapper such as {"scenes": [...]}, and extra trailing items. Returns (list or None, reason)."""
+    raw = (raw or "").strip()
+    if not raw:
+        return None, "empty reply"
+    cands = []
+    m = re.search(r"```(?:json)?\s*(.*?)```", raw, re.S)
+    if m:
+        cands.append(m.group(1))
+    cands.append(raw)
+    dec = json.JSONDecoder()
+    best = None
+    for c in cands:
+        found = []
+        try:
+            found.append(json.loads(c))
+        except ValueError:
+            for i, ch in enumerate(c):
+                if ch in "[{":
+                    try:
+                        obj, _ = dec.raw_decode(c[i:])
+                    except ValueError:
+                        continue
+                    found.append(obj)
+        for obj in found:
+            lst = obj if isinstance(obj, list) else next((v for v in obj.values() if isinstance(v, list)), None) if isinstance(obj, dict) else None
+            if lst and all(isinstance(x, dict) for x in lst):
+                if len(lst) == n:
+                    return lst, ""
+                if best is None or abs(len(lst) - n) < abs(len(best) - n):
+                    best = lst
+    if best is None:
+        return None, "no JSON list of scenes found"
+    if len(best) > n:
+        return best[:n], ""
+    return None, f"returned {len(best)} scenes for {n} beats"
+
+
 # ------------------------------------------------------------------ LLM planner
 class LLMPlanner:
     """Designs scenes with an LLM. Two protocols are supported:
@@ -172,13 +211,15 @@ class LLMPlanner:
             for attempt in range(2):
                 try:
                     raw = self._complete(_prompt_system(), json.dumps(payload))
-                    raw = raw[raw.index("["): raw.rindex("]") + 1]
-                    arr = json.loads(raw)
-                    if isinstance(arr, list) and len(arr) == len(part):
-                        got = arr
-                        break
                 except Exception as e:  # noqa
                     print(f"  planner attempt {attempt + 1} failed: {e}")
+                    continue
+                arr, why = extract_specs(raw, len(part))
+                if arr is not None:
+                    got = arr
+                    print(f"  planner ({self.model}) designed beats {part[0]['id']}-{part[-1]['id']}")
+                    break
+                print(f"  planner attempt {attempt + 1} unusable: {why}. Reply began: {raw[:140]!r}")
             if got is None:
                 print("  falling back to heuristic planner for this chunk")
                 got = self.fallback.plan(part)
