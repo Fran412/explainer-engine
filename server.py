@@ -153,6 +153,28 @@ def run_job(job_id, cmd, env):
         os.utime(out, None)
 
 
+class PromptIn(BaseModel):
+    script: str
+
+
+@app.post("/prompt")
+def make_prompt(j: PromptIn, x_token: str = Header(None)):
+    """Returns a ready-to-paste prompt (for ChatGPT/Claude) that makes a specs.json matching this script's beats."""
+    auth(x_token)
+    script = j.script.strip()
+    if len(script.split()) < 8:
+        raise HTTPException(400, "Script is too short")
+    if len(script) > MAX_CHARS:
+        raise HTTPException(400, f"Script is too long (max {MAX_CHARS} characters)")
+    if ENGINE not in sys.path:
+        sys.path.insert(0, ENGINE)
+    from engine import script as S, promptkit
+    beats = S.parse(script)
+    if not beats:
+        raise HTTPException(400, "No narration found in the script")
+    return {"beats": len(beats), "prompt": promptkit.build_prompt(beats)}
+
+
 @app.get("/health")
 def health():
     return {"ok": True, "ffmpeg": bool(shutil.which("ffmpeg")), "engine": os.path.exists(os.path.join(ENGINE, "run.py"))}
