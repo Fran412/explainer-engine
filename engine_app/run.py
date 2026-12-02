@@ -71,6 +71,9 @@ def main():
     beats = S.parse(open(a.script, encoding="utf-8").read())
     if a.limit:
         beats = beats[:a.limit]
+    bad = S.check_beats(beats)
+    if bad:
+        raise SystemExit("SCRIPT PROBLEM: " + bad)
     print(f"{len(beats)} beats")
     if a.make_prompt:
         from engine import promptkit
