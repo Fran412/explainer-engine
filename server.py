@@ -170,9 +170,11 @@ def make_prompt(j: PromptIn, x_token: str = Header(None)):
         sys.path.insert(0, ENGINE)
     from engine import script as S, promptkit
     beats = S.parse(script)
-    if not beats:
-        raise HTTPException(400, "No narration found in the script")
-    return {"beats": len(beats), "prompt": promptkit.build_prompt(beats)}
+    bad = S.check_beats(beats)
+    if bad:
+        raise HTTPException(400, bad)
+    return {"beats": len(beats), "prompt": promptkit.build_prompt(beats),
+            "preview": [b["text"][:90] + ("..." if len(b["text"]) > 90 else "") for b in beats[:3]]}
 
 
 @app.get("/health")
@@ -188,6 +190,12 @@ def create(j: JobIn, x_token: str = Header(None)):
         raise HTTPException(400, "Script is too short")
     if len(script) > MAX_CHARS:
         raise HTTPException(400, f"Script is too long (max {MAX_CHARS} characters)")
+    if ENGINE not in sys.path:
+        sys.path.insert(0, ENGINE)
+    from engine import script as _S
+    _bad = _S.check_beats(_S.parse(script))     # catch label-only scripts before any voice credit is spent
+    if _bad:
+        raise HTTPException(400, _bad)
     if j.provider not in ("fish", "elevenlabs", "mock", "none"):
         raise HTTPException(400, "Unknown voice provider")
     if j.planner not in ("llm", "heuristic", "specs"):
