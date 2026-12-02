@@ -62,6 +62,7 @@ def sign(job_id, name, exp):
 
 class JobIn(BaseModel):
     script: str
+    visuals: str = ""               # optional separate visual script (used by the AI planner)
     provider: str = "fish"          # fish | elevenlabs | mock | none
     voice: str = ""
     model: str = ""
@@ -155,6 +156,7 @@ def run_job(job_id, cmd, env):
 
 class PromptIn(BaseModel):
     script: str
+    visuals: str = ""
 
 
 @app.post("/prompt")
@@ -173,7 +175,7 @@ def make_prompt(j: PromptIn, x_token: str = Header(None)):
     bad = S.check_beats(beats)
     if bad:
         raise HTTPException(400, bad)
-    return {"beats": len(beats), "prompt": promptkit.build_prompt(beats),
+    return {"beats": len(beats), "prompt": promptkit.build_prompt(beats, (j.visuals or "")[:MAX_CHARS]),
             "preview": [b["text"][:90] + ("..." if len(b["text"]) > 90 else "") for b in beats[:3]]}
 
 
@@ -216,6 +218,7 @@ def create(j: JobIn, x_token: str = Header(None)):
     os.makedirs(out)
     sp = os.path.join(out, "script.txt")
     open(sp, "w", encoding="utf-8").write(script)
+    visuals = (j.visuals or "").strip()[:MAX_CHARS]
     cmd = [sys.executable, "-u", "run.py", sp, "--out", out, "--tts", j.provider, "--workers", str(PROCS), "--fps", str(FPS), "--cache-dir", AUDIO_CACHE]
     if j.provider in ("fish", "elevenlabs"):
         if j.voice.strip():
@@ -223,6 +226,10 @@ def create(j: JobIn, x_token: str = Header(None)):
         model = j.model.strip() or (os.environ.get("FISH_MODEL", "s2.1-pro-free") if j.provider == "fish" else "")
         if model:
             cmd += ["--tts-model", model[:60]]
+    if visuals and j.planner == "llm":
+        vp = os.path.join(out, "visuals.txt")
+        open(vp, "w", encoding="utf-8").write(visuals)
+        cmd += ["--visuals", vp]
     if j.planner == "specs":
         specs_path = os.path.join(out, "input_specs.json")
         json.dump(j.specs, open(specs_path, "w"))
