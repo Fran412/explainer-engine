@@ -28,6 +28,10 @@ versus=2 (two sides), chart=1 (optional extra object; uses "chart"), hero_center
 Props (use ONLY these names):
 %(props)s
 
+The user message may include "visual_script": the director's visual storyboard for the WHOLE video, written separately from the
+narration. Match each beat to the part of it that covers the same moment (by order and content) and design that beat's scene(s)
+from it. It is never narrated.
+
 Each beat may also carry storyboard direction: "scene" (section title), "visual" (what the director wants to see) and
 "cues" (timed visual changes, seconds from the start of the beat). When cues exist (2 or more), return "shots": an array of
 2-5 scene specs INSTEAD of the single-scene fields, one per cue, in order. Each shot has the same fields as a normal spec plus
@@ -201,11 +205,11 @@ class LLMPlanner:
         r = self.client.messages.create(model=self.model, max_tokens=6000, system=system, messages=[{"role": "user", "content": user}])
         return "".join(c.text for c in r.content if getattr(c, "type", "") == "text")
 
-    def plan(self, beats):
+    def plan(self, beats, visuals=""):
         specs, recent = [], []
         for i in range(0, len(beats), self.chunk):
             part = beats[i:i + self.chunk]
-            payload = {"previous_scenes": recent[-3:], "beats": [
+            payload = {"previous_scenes": recent[-3:], **({"visual_script": visuals[:12000]} if visuals.strip() else {}), "beats": [
                 {"n": b["id"], "text": b["text"], **{k: b[k] for k in ("scene", "visual", "cues") if b.get(k)}} for b in part]}
             got = None
             for attempt in range(2):
