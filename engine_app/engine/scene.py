@@ -14,6 +14,7 @@ Spec schema (all keys optional except headline):
 import math
 from .gfx import *
 from .props import PROPS
+from . import fx
 
 LAYOUTS = {"center": 1, "split": 2, "row3": 3, "row4": 4, "flow": 3, "hero_scene": 2, "versus": 2, "chart": 1, "hero_center": 3}
 MOTIONS = ["none", "float", "pulse", "shake", "bounce", "spin"]
@@ -45,19 +46,46 @@ def hero(cx, cy, s=1.0, arms="down"):
     return o
 
 
-def _motion(m, t, ph):
-    """-> (dx, dy, scale, rot)"""
+def _motion(m, t, ph, amp=1.0):
+    """-> (dx, dy, scale, rot). amp scales every motion (1.0 = high energy, ~0.45 = calm)."""
     if m == "float":
-        return 0, 6 * math.sin(t * 2.0 + ph), 1, 0
+        return 7 * amp * math.cos(t * 1.7 + ph), 13 * amp * math.sin(t * 2.3 + ph), 1, 3 * amp * math.sin(t * 1.9 + ph)
     if m == "pulse":
-        return 0, 0, 1 + 0.05 * math.sin(t * 3.2 + ph), 0
+        return 0, 0, 1 + 0.11 * amp * math.sin(t * 4.0 + ph), 0
     if m == "shake":
-        return 1.8 * math.sin(t * 34 + ph), 0, 1, 0
+        return 4 * amp * math.sin(t * 38 + ph), 2 * amp * math.cos(t * 31 + ph), 1, 0
     if m == "bounce":
-        return 0, -10 * abs(math.sin(t * 3 + ph)), 1, 0
+        return 0, -30 * amp * abs(math.sin(t * 3.2 + ph)), 1, 0
     if m == "spin":
-        return 0, 0, 1, math.sin(t * 1.5 + ph) * 8
-    return 0, 0, 1, 0
+        return 0, 0, 1, 22 * amp * math.sin(t * 2.2 + ph)
+    return 5 * amp * math.cos(t * 1.3 + ph), 8 * amp * math.sin(t * 1.9 + ph), 1, 0      # "none" still breathes
+
+
+HEROPOS = {"hero_scene": (130, 200, 1.25), "hero_center": (340, 240, 1.15), "chart": (85, 215, 1.0),
+           "center": (95, 215, 1.0), "split": (340, 225, 0.9), "versus": (340, 250, 0.7)}
+
+
+def _slots(spec):
+    lay = spec.get("layout", "center")
+    if lay not in LAYOUTS:
+        lay = "center"
+    objs = (spec.get("objects") or [])[:LAYOUTS[lay]]
+    slots = SLOTS[lay]
+    if lay == "hero_scene" and len(objs) == 1:
+        slots = [(450, 180)]
+    return lay, objs, slots
+
+
+def centers(spec):
+    """Scene-space centres of everything the camera can focus on (objects first, then the hero)."""
+    lay, objs, slots = _slots(spec)
+    c = [slots[min(i, len(slots) - 1)] for i in range(len(objs))]
+    if lay == "chart":
+        c = [(340, 190)] + c
+    h = spec.get("hero")
+    if h and HEROPOS.get(lay):
+        c.append((HEROPOS[lay][0], HEROPOS[lay][1] - 10))
+    return c or [(340, 191)]
 
 
 def _chart(c, t, callout):
@@ -124,34 +152,38 @@ def _link_pts(lay, pos, scs):
     return L
 
 
+_DIRS = [(-1, 0), (1, 0), (0, 1), (0, -1)]
+
+
 def compose(spec, t, D):
-    lay = spec.get("layout", "center")
-    if lay not in LAYOUTS:
-        lay = "center"
-    objs = (spec.get("objects") or [])[:LAYOUTS[lay]]
-    slots = SLOTS[lay]
-    if lay == "hero_scene" and len(objs) == 1:
-        slots = [(450, 180)]
+    hype = bool(spec.get("_hype"))
+    amp = 1.0 if hype else 0.45
+    cont = bool(spec.get("_cont"))
+    ta = t + float(spec.get("_t0", 0.0))                  # animation clock (continues across sub-shots)
+    lay, objs, slots = _slots(spec)
     sc = SCALES.get(lay, 1.2)
     o = ""
     pos = []
-    # chart
     if lay == "chart":
-        o += _chart(spec.get("chart") or {"kind": "bars_up"}, t, spec.get("callout"))
-    # versus divider
+        o += _chart(spec.get("chart") or {"kind": "bars_up"}, ta, spec.get("callout"))
     if lay == "versus":
-        o += line(340, 70, 340, 300, INK, 3, "8 7") + grp(txt(340, 195, "VS", 34, ORG), alpha=ez((t - 0.6) / 0.4))
-    # objects
+        o += line(340, 70, 340, 300, INK, 3, "8 7") + grp(txt(340, 195, "VS", 34, ORG), alpha=1 if cont else ez((ta - 0.4) / 0.3))
     for i, ob in enumerate(objs):
         cx, cy = slots[min(i, len(slots) - 1)]
         pos.append((cx, cy))
         fn = PROPS.get(ob.get("prop"), PROPS["question"])
-        dx, dy, ms, rot = _motion(ob.get("motion", "none"), t, i * 1.3)
-        pop = ez((t - 0.15 - 0.25 * i) / 0.4)
-        s = sc * (0.6 + 0.4 * pop) * ms
-        o += grp(fn(cx, cy, sc, str(ob.get("label", "")), t), dx=dx, dy=dy, s=(0.6 + 0.4 * pop) * ms, rot=rot,
-                 alpha=pop, cx=cx, cy=cy)
-    # links
+        dx, dy, ms, rot = _motion(ob.get("motion", "none"), ta, i * 1.3, amp)
+        if cont:
+            p = 1.0
+        else:
+            p = cl((ta - 0.04 - 0.16 * i) / 0.5)
+        e = fx.out_back(p) if hype else ez(p)
+        ddx, ddy = _DIRS[(i + int(spec.get("_seed", 0))) % 4]
+        fly = (1 - e) * (1.0 if hype else 0.0)
+        o += grp(fn(cx, cy, sc, str(ob.get("label", "")), ta), dx=dx + ddx * 330 * fly, dy=dy + ddy * 230 * fly,
+                 s=(0.55 + 0.45 * e) * ms, rot=rot + ddx * 25 * fly, alpha=1 if cont else cl(p * 5), cx=cx, cy=cy)
+        if hype and not cont:
+            o += fx.burst(cx, cy, (ta - 0.04 - 0.16 * i - 0.30) / 0.45)
     link = spec.get("link", "none")
     if link != "none" and len(pos) > 1:
         r = 56 * sc
@@ -161,28 +193,28 @@ def compose(spec, t, D):
             b2 = (b[0] - r * math.cos(ang), b[1] - r * math.sin(ang))
             if math.hypot(b2[0] - a2[0], b2[1] - a2[1]) < 24:
                 continue
-            al = ez((t - 0.8) / 0.4)
+            al = 1 if cont else ez((ta - 0.5) / 0.3)
             o += grp(arrow(a2[0], a2[1], b2[0], b2[1]), alpha=al)
             if link in ("coins", "loop"):
-                for k in range(3):
-                    f = (t * 0.5 + k / 3) % 1
+                for k in range(4):
+                    f = (ta * (0.9 if hype else 0.5) + k / 4) % 1
                     env = min(1, f * 6) * min(1, (1 - f) * 6)
-                    o += grp(PROPS["coin"](a2[0] + (b2[0] - a2[0]) * f, a2[1] + (b2[1] - a2[1]) * f, 0.55, "", t), alpha=env * al)
-    # hero
+                    o += grp(PROPS["coin"](a2[0] + (b2[0] - a2[0]) * f, a2[1] + (b2[1] - a2[1]) * f, 0.6, "", ta), alpha=env * al)
     h = spec.get("hero")
     if isinstance(h, str):
         h = {"pose": h}
     if h:
         pose = h.get("pose", "down") if h.get("pose") in POSES else "down"
         mot = h.get("motion", "bob")
-        pos_h = {"hero_scene": (130, 200, 1.25), "hero_center": (340, 240, 1.15), "chart": (85, 215, 1.0),
-                 "center": (95, 215, 1.0), "split": (340, 225, 0.9), "versus": (340, 250, 0.7)}.get(lay)
+        pos_h = HEROPOS.get(lay)
         if pos_h:
             hx, hy, hs = pos_h
-            by = 3 * math.sin(2 * math.pi * 1.3 * t) if mot == "bob" else -26 * abs(math.sin(2 * math.pi * 0.9 * t))
-            o += hero(hx, hy + by, hs, pose)
-    # callout
+            by = 5 * amp * math.sin(2 * math.pi * 1.6 * ta) if mot == "bob" else -42 * amp * abs(math.sin(2 * math.pi * 1.0 * ta))
+            run = 0.0 if (cont or not hype) else (1 - fx.out_back(cl(ta / 0.6))) * -320      # the hero runs in from the left
+            run_bob = -10 * abs(math.sin(ta * 14)) * (1 - cl(ta / 0.6)) if (hype and not cont) else 0
+            o += grp(hero(hx, hy + by + run_bob, hs, pose), dx=run)
     if spec.get("callout"):
         cyc = 352 if lay == "chart" else 332
-        o += grp(txt(340, cyc, str(spec["callout"]), 34, ORG), alpha=ez((t - 0.9) / 0.4), s=0.8 + 0.2 * ez((t - 0.9) / 0.4), cx=340, cy=cyc - 12)
+        q = 1 if cont else cl((ta - 0.5) / 0.3)
+        o += grp(txt(340, cyc, str(spec["callout"]), 34, ORG), alpha=cl(q * 3), s=(0.5 + 0.5 * (fx.out_back(q) if hype else q)), cx=340, cy=cyc - 12)
     return o
