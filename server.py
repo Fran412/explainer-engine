@@ -37,6 +37,9 @@ def _lower_priority():
         pass
 
 
+TTS_SPEED = os.environ.get("WORKER_TTS_SPEED", "1.0")                  # 1.0 normal; 1.1-1.25 matches fast TikTok-style narration
+HYPE = os.environ.get("WORKER_HYPE", "1") != "0"                      # high-energy look: caption chunks, camera moves, short shots
+MAX_SHOT = os.environ.get("WORKER_MAX_SHOT", "2.3")
 ID_RE = re.compile(r"[0-9a-f]{32}")
 FILES = {"video.mp4", "captions.srt", "voiceover.wav", "specs.json"}
 JOBS = {}
@@ -219,7 +222,7 @@ def create(j: JobIn, x_token: str = Header(None)):
     sp = os.path.join(out, "script.txt")
     open(sp, "w", encoding="utf-8").write(script)
     visuals = (j.visuals or "").strip()[:MAX_CHARS]
-    cmd = [sys.executable, "-u", "run.py", sp, "--out", out, "--tts", j.provider, "--workers", str(PROCS), "--fps", str(FPS), "--cache-dir", AUDIO_CACHE]
+    cmd = [sys.executable, "-u", "run.py", sp, "--out", out, "--tts", j.provider, "--workers", str(PROCS), "--fps", str(FPS), "--cache-dir", AUDIO_CACHE, "--max-shot", MAX_SHOT, "--speed", TTS_SPEED] + ([] if HYPE else ["--calm"])
     if j.provider in ("fish", "elevenlabs"):
         if j.voice.strip():
             cmd += ["--voice", j.voice.strip()[:80]]
