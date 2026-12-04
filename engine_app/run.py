@@ -60,11 +60,17 @@ def main():
     ap.add_argument("--cache-dir", help="folder for cached voice clips (default: <out>/audio_cache)")
     ap.add_argument("--visuals", help="text file with a separate visual script (used by the AI planner and --make-prompt)")
     ap.add_argument("--make-prompt", action="store_true", help="write out/prompt.txt (a prompt for ChatGPT/Claude that returns specs.json) and exit")
+    ap.add_argument("--calm", action="store_true", help="turn OFF high-energy mode (caption chunks, camera moves, 2 s shots)")
+    ap.add_argument("--max-shot", type=float, default=2.3, help="longest a shot may stay on one camera angle (seconds)")
+    ap.add_argument("--qa", help="measure how much a video moves (per-second motion report) and exit")
     ap.add_argument("--catalog", action="store_true")
     a = ap.parse_args()
     load_env()
     if a.catalog:
         return catalog(a.out)
+    if a.qa:
+        from engine import qa
+        return qa.report(a.qa)
     if not a.script:
         ap.error("script path required")
     from engine import script as S, planner as P, tts as T, render as Rn
@@ -114,7 +120,7 @@ def main():
             else:
                 durs.append(max(2.5, len(b["text"].split()) / 2.7 + 0.5))
     # 3) render + assemble
-    final = Rn.build(beats, specs, durs, audio, a.out, fps=a.fps, workers=a.workers)
+    final = Rn.build(beats, specs, durs, audio, a.out, fps=a.fps, workers=a.workers, hype=not a.calm, max_shot=a.max_shot)
     print("\nDONE:", final, f"({sum(durs):.0f}s)")
     print("captions:", os.path.join(a.out, "captions.srt"))
 
