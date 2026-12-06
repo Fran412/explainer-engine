@@ -118,7 +118,7 @@ def camera(cam, t, d, centers):
         w = out_cubic(t / 0.32)
         cx += (1 - w) * cam.get("dir", 1) * -150
         s = 1.62 - 0.30 * w + 0.20 * u * z
-        rot += (1 - w) * cam.get("dir", 1) * 4
+        rot += (1 - w) * cam.get("dir", 1) * 2.4
     else:  # drift
         s = 1.12 + 0.05 * math.sin(t * 2.0)
         cx += 16 * math.sin(t * 1.7)
@@ -134,7 +134,7 @@ def plan_cameras(n, nobj, start=0, prev_focus=0):
         idx = start + j
         focus = idx % max(nobj, 1)
         plan.append({"move": MOVES[idx % len(MOVES)], "focus": focus, "prev_focus": prev_focus if j == 0 else (idx - 1) % max(nobj, 1),
-                     "zoom": 1.0 if idx % 2 == 0 else 1.25, "rot": 2.6 if idx % 2 == 0 else -2.6, "dir": 1 if idx % 2 == 0 else -1})
+                     "zoom": 1.0 if idx % 2 == 0 else 1.25, "rot": 2.2 if idx % 2 == 0 else -2.2, "dir": 1 if idx % 2 == 0 else -1})
     return plan
 
 
@@ -165,3 +165,26 @@ def particles(t):
         y = (y0 + vy * t) % 420 - 20
         o += f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{r:.1f}" fill="#ffffff" opacity="{a:.2f}"/>'
     return o
+
+
+VX0, VX1, VY0, VY1 = 16, 664, 68, 370       # the safe viewport inside the 680x383 frame (below the captions)
+
+
+def fit_camera(s, cx, cy, bbox, rot=0.0, margin=0.97):
+    """Keep the whole composition (bbox, scene coords) inside the screen, even when the camera is tilted:
+    cap the zoom and nudge the view centre."""
+    if not bbox:
+        return s, cx, cy
+    x0, y0, x1, y1 = bbox
+    Fx0, Fx1, Fy0, Fy1 = 61 + 0.82 * x0, 61 + 0.82 * x1, 72 + 0.82 * y0, 72 + 0.82 * y1
+    a = abs(math.radians(rot))
+    hw, hh = (Fx1 - Fx0) / 2, (Fy1 - Fy0) / 2
+    rw, rh = hw * math.cos(a) + hh * math.sin(a), hw * math.sin(a) + hh * math.cos(a)      # box half-size after the tilt
+    bx, by = (Fx0 + Fx1) / 2, (Fy0 + Fy1) / 2
+    s = min(s, margin * min((VX1 - VX0) / (2 * rw), (VY1 - VY0) / (2 * rh)))
+    cxF, cyF = 61 + 0.82 * cx, 72 + 0.82 * cy
+    lo, hi = bx + rw - (VX1 - 340) / s, bx - rw + (340 - VX0) / s
+    cxF = (lo + hi) / 2 if lo > hi else min(max(cxF, lo), hi)
+    lo, hi = by + rh - (VY1 - 229) / s, by - rh + (229 - VY0) / s
+    cyF = (lo + hi) / 2 if lo > hi else min(max(cyF, lo), hi)
+    return s, (cxF - 61) / 0.82, (cyF - 72) / 0.82

@@ -27,7 +27,7 @@ SLOTS = {
     "center": [(340, 175)], "split": [(185, 180), (495, 180)], "row3": [(120, 180), (340, 180), (560, 180)],
     "row4": [(95, 185), (260, 185), (425, 185), (590, 185)], "flow": [(340, 95), (525, 255), (155, 255)],
     "hero_scene": [(405, 180), (565, 180)], "versus": [(170, 175), (510, 175)], "chart": [(585, 105)],
-    "hero_center": [(130, 140), (550, 140), (340, 62)],
+    "hero_center": [(140, 150), (540, 150), (340, 92)],
 }
 SCALES = {"center": 1.7, "split": 1.45, "row3": 1.2, "row4": 1.0, "flow": 1.1, "hero_hero": 1.0,
           "hero_scene": 1.3, "versus": 1.4, "chart": 0.8, "hero_center": 0.9}
@@ -61,7 +61,7 @@ def _motion(m, t, ph, amp=1.0):
     return 5 * amp * math.cos(t * 1.3 + ph), 8 * amp * math.sin(t * 1.9 + ph), 1, 0      # "none" still breathes
 
 
-HEROPOS = {"hero_scene": (130, 200, 1.25), "hero_center": (340, 240, 1.15), "chart": (85, 215, 1.0),
+HEROPOS = {"hero_scene": (130, 200, 1.25), "hero_center": (340, 250, 1.1), "chart": (85, 215, 1.0),
            "center": (95, 215, 1.0), "split": (340, 225, 0.9), "versus": (340, 250, 0.7)}
 
 
@@ -152,6 +152,33 @@ def _link_pts(lay, pos, scs):
     return L
 
 
+def bbox(spec):
+    """Scene-space box (x0, y0, x1, y1) around everything that must stay on screen: objects, labels, hero, chart, callout."""
+    lay, objs, slots = _slots(spec)
+    sc = SCALES.get(lay, 1.2)
+    xs0, ys0, xs1, ys1 = [], [], [], []
+
+    def add(x0, y0, x1, y1):
+        xs0.append(x0); ys0.append(y0); xs1.append(x1); ys1.append(y1)
+    for i in range(len(objs)):
+        cx, cy = slots[min(i, len(slots) - 1)]
+        add(cx - 64 * sc, cy - 66 * sc - 30, cx + 64 * sc, cy + 80 * sc)      # prop + label + float/bounce room
+    if lay == "chart":
+        add(125, 80, 555, 322)
+    h = spec.get("hero")
+    if h and HEROPOS.get(lay):
+        hx, hy, hs = HEROPOS[lay]
+        add(hx - 40 * hs, hy - 72 * hs - 46, hx + 40 * hs, hy + 80 * hs)
+    if spec.get("callout"):
+        add(230, 318, 450, 366 if lay == "chart" else 350)
+    if lay == "versus":
+        add(325, 60, 355, 305)
+    if not xs0:
+        return (40, 60, 640, 330)
+    m = 14
+    return (min(xs0) - m, min(ys0) - m, max(xs1) + m, max(ys1) + m)
+
+
 _DIRS = [(-1, 0), (1, 0), (0, 1), (0, -1)]
 
 
@@ -180,7 +207,7 @@ def compose(spec, t, D):
         e = fx.out_back(p) if hype else ez(p)
         ddx, ddy = _DIRS[(i + int(spec.get("_seed", 0))) % 4]
         fly = (1 - e) * (1.0 if hype else 0.0)
-        o += grp(fn(cx, cy, sc, str(ob.get("label", "")), ta), dx=dx + ddx * 330 * fly, dy=dy + ddy * 230 * fly,
+        o += grp(fn(cx, cy, sc, str(ob.get("label", "")), ta), dx=dx + ddx * 200 * fly, dy=dy + ddy * 120 * fly,
                  s=(0.55 + 0.45 * e) * ms, rot=rot + ddx * 25 * fly, alpha=1 if cont else cl(p * 5), cx=cx, cy=cy)
         if hype and not cont:
             o += fx.burst(cx, cy, (ta - 0.04 - 0.16 * i - 0.30) / 0.45)
@@ -210,7 +237,7 @@ def compose(spec, t, D):
         if pos_h:
             hx, hy, hs = pos_h
             by = 5 * amp * math.sin(2 * math.pi * 1.6 * ta) if mot == "bob" else -42 * amp * abs(math.sin(2 * math.pi * 1.0 * ta))
-            run = 0.0 if (cont or not hype) else (1 - fx.out_back(cl(ta / 0.6))) * -320      # the hero runs in from the left
+            run = 0.0 if (cont or not hype) else (1 - fx.out_back(cl(ta / 0.6))) * -190      # the hero runs in from the left
             run_bob = -10 * abs(math.sin(ta * 14)) * (1 - cl(ta / 0.6)) if (hype and not cont) else 0
             o += grp(hero(hx, hy + by + run_bob, hs, pose), dx=run)
     if spec.get("callout"):

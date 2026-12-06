@@ -3,7 +3,7 @@ import hashlib, json, math, os, random, subprocess, sys
 from multiprocessing import Pool
 from PIL import ImageFont
 from . import gfx
-from .scene import compose, centers
+from .scene import compose, centers, bbox
 from . import fx
 
 # ffmpeg auto-uses as many threads as the host has cores; on shared hosts that can mean 60+ threads and
@@ -135,14 +135,18 @@ def frame_hype(spec, t, D, seed):
     tb = float(spec.get("_beat_off", 0.0)) + t                       # time inside the beat (for captions)
     chunks = spec.get("_chunks") or []
     starts = [c["t0"] for c in chunks if c["t0"] <= tb]
-    if starts:                                                        # punch-in on every caption change
-        s *= 1 + 0.07 * max(0.0, 1 - (tb - starts[-1]) / 0.22) ** 2
+    kick = 0.0
+    if starts:                                                        # punch on every caption change: zoom + vertical kick
+        k = max(0.0, 1 - (tb - starts[-1]) / 0.22)
+        s *= 1 + 0.07 * k ** 2
+        kick = 7 * k ** 2
+    s, cx, cy = fx.fit_camera(s, cx, cy, bbox(spec), rot)             # never crop the composition
     cont = bool(spec.get("_cont"))
     shake = ""
     if not cont and t < 0.25 and not spec.get("_first"):
         shake = f'translate({9 * (1 - t / 0.25) * math.sin(t * 110):.1f},{5 * (1 - t / 0.25) * math.cos(t * 97):.1f})'
     Fx, Fy = 61 + 0.82 * cx, 72 + 0.82 * cy
-    scene_g = (f'<g transform="{shake} translate(340,229) rotate({rot:.2f}) scale({s:.3f}) translate({-Fx:.1f},{-Fy:.1f})">'
+    scene_g = (f'<g transform="{shake} translate(0,{kick:.1f}) translate(340,229) rotate({rot:.2f}) scale({s:.3f}) translate({-Fx:.1f},{-Fy:.1f})">'
                f'<g transform="translate(61,72) scale(0.82)">{body}</g></g>')
     defs = ""
     if not cont and t < 0.2 and not spec.get("_first"):
