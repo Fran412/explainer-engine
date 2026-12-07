@@ -158,7 +158,10 @@ def frame_hype(spec, t, D, seed):
     flash = ""
     if not cont and t < 0.12 and not spec.get("_first"):
         flash = f'<rect width="680" height="383" fill="#ffffff" opacity="{0.38 * (1 - t / 0.12):.2f}"/>'
-    cap = caption_svg(chunks, tb) if chunks else headline_svg(spec["headline"])
+    if spec.get("text") == "none":
+        cap = ""                                                     # clean scene: no captions, no headline
+    else:
+        cap = caption_svg(chunks, tb) if chunks else headline_svg(spec["headline"])
     svg = (f'<svg width="{W}" height="{H}" viewBox="{VB}" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">'
            f'<defs><clipPath id="vp"><rect x="0" y="58" width="680" height="325"/></clipPath>{defs}</defs>'
            f'{fx.particles(float(spec.get("_beat_off", 0.0)) + float(spec.get("_t0", 0.0)) + t)}'
@@ -190,7 +193,7 @@ def render_beat(job):
     hl = os.path.join(outdir, "clips", f"h_{idx:03d}.png")
     if not hype:
         with open(hl, "wb") as f:
-            f.write(png(_svg(headline_svg(spec["headline"]))))
+            f.write(png(_svg("" if spec.get("text") == "none" else headline_svg(spec["headline"]))))
     fc = ("[0:v][1:v]overlay=shortest=1,fps=30,tpad=stop_mode=clone:stop_duration=0.5[o]") if hype else ("[1:v]format=rgba[s];[2:v]format=rgba,fade=t=in:st=0.05:d=0.25:alpha=1[h];[0:v][s]overlay=shortest=1[a];"
           "[a][h]overlay=x=0:y='-18*max(0,1-t/0.3)':eval=frame:shortest=1,fps=30,tpad=stop_mode=clone:stop_duration=0.5[o]")
     tmp = out + ".tmp.mp4"
@@ -216,7 +219,9 @@ def srt_time(s):
     return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
 
 
-def build(beats, specs, durations, audio_paths, outdir, out_name="video.mp4", fps=24, workers=None, hype=True, max_shot=2.3):
+def build(beats, specs, durations, audio_paths, outdir, out_name="video.mp4", fps=24, workers=None, hype=True, max_shot=2.3, text=True):
+    if not text:      # global switch: no captions or words anywhere (captions.srt is still written)
+        specs = [dict(sp, text="none", **({"shots": [dict(x, text="none") for x in sp["shots"]]} if sp.get("shots") else {})) for sp in specs]
     os.makedirs(os.path.join(outdir, "clips"), exist_ok=True)
     with open(os.path.join(outdir, "clips", "bg.png"), "wb") as f:
         f.write(png(_svg(BG)))

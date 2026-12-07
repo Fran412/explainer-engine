@@ -4,22 +4,23 @@ Spec schema (all keys optional except headline):
 {
   "headline": "REVENUE *DOUBLED*",          # *word* is highlighted in orange
   "layout": "center|split|row3|row4|flow|hero_scene|versus|chart|hero_center",
-  "objects": [{"prop": "chip", "label": "GPU", "motion": "float"}],
-  "hero": {"pose": "up|down|fwd|shrug|right_up|left_up", "motion": "bob|jump"},
+  "objects": [{"prop": "chip", "label": "GPU", "motion": "float"}],   # character props also take "mood": neutral|happy|worried|shocked
+  "hero": {"pose": "up|down|fwd|shrug|right_up|left_up|run|point|think|celebrate", "motion": "bob|jump"},
   "link": "none|arrow|coins|loop",
   "chart": {"kind": "bars_up|bars_down|line_up|line_down|pie|compare", "value": 61, "ratio": 2},
-  "callout": "$115.8B"
+  "callout": "$115.8B",
+  "text": "none"        # optional: hide ALL words in this scene (captions, headline, labels, callout)
 }
 """
 import math
 from .gfx import *
-from .props import PROPS
+from .props import PROPS, CHARACTERS, MOODS
 from . import fx
 
 LAYOUTS = {"center": 1, "split": 2, "row3": 3, "row4": 4, "flow": 3, "hero_scene": 2, "versus": 2, "chart": 1, "hero_center": 3}
 MOTIONS = ["none", "float", "pulse", "shake", "bounce", "spin"]
 LINKS = ["none", "arrow", "coins", "loop"]
-POSES = ["down", "up", "fwd", "shrug", "right_up", "left_up"]
+POSES = ["down", "up", "fwd", "shrug", "right_up", "left_up", "run", "point", "think", "celebrate"]
 HERO_MOTIONS = ["bob", "jump"]
 CHARTS = ["bars_up", "bars_down", "line_up", "line_down", "pie", "compare"]
 
@@ -33,17 +34,51 @@ SCALES = {"center": 1.7, "split": 1.45, "row3": 1.2, "row4": 1.0, "flow": 1.1, "
           "hero_scene": 1.3, "versus": 1.4, "chart": 0.8, "hero_center": 0.9}
 
 
-def hero(cx, cy, s=1.0, arms="down"):
-    """The orange hooded protagonist. Ground line is at cy + 75*s."""
+def hero(cx, cy, s=1.0, arms="down", t=0.0):
+    """The orange hooded protagonist. Ground line is at cy + 75*s.
+    Static arm poses: down up fwd shrug right_up left_up. Animated poses (use t): run point think celebrate."""
+    sw = math.sin(t * 14)
     A = {"down": [(-28, 14), (28, 14)], "up": [(-34, -46), (34, -46)], "left_up": [(-34, -46), (28, 14)],
-         "right_up": [(-28, 14), (34, -46)], "fwd": [(46, 8), (46, 16)], "shrug": [(-38, -24), (38, -24)]}[arms]
+         "right_up": [(-28, 14), (34, -46)], "fwd": [(46, 8), (46, 16)], "shrug": [(-38, -24), (38, -24)],
+         "run": [(-30 + 16 * sw, 10 - 14 * sw), (30 - 16 * sw, 10 + 14 * sw)],
+         "point": [(-28, 14), (58 + 2 * math.sin(t * 6), -8)],
+         "think": [(-28, 14), (26, 14)],
+         "celebrate": [(-32 - 4 * math.sin(t * 9), -46 + 5 * math.sin(t * 9)), (32 + 4 * math.sin(t * 9 + 1), -46 + 5 * math.sin(t * 9 + 1))]}.get(arms)
+    if A is None:
+        A = [(-28, 14), (28, 14)]
+    pre, post = "", ""
+    if arms == "run":
+        for k in range(3):
+            f = (t * 3 + k / 3) % 1
+            y = cy - 20 * s + k * 26 * s
+            pre += grp(line(cx - 40 * s - f * 30 * s, y, cx - 66 * s - f * 30 * s, y, INK, 3), alpha=1 - f)
     o = "".join(line(cx + (-26 * s if dx < 0 else 26 * s), cy - 4 * s, cx + dx * s, cy + dy * s, ORG, 9) for dx, dy in A)
+    if arms == "point":
+        px, py = cx + A[1][0] * s, cy + A[1][1] * s
+        o += circ(px + 5 * s, py, 4.5 * s, ORG, EDGE, 2)
+        post += grp(line(px + 16 * s, py, px + 26 * s, py, INK, 3), alpha=0.5 + 0.5 * math.sin(t * 8))
+    if arms == "think":
+        hx, hy = cx + 13 * s, cy - 20 * s
+        post += line(cx + 26 * s, cy - 4 * s, hx, hy, "#a63e00", 12) + line(cx + 26 * s, cy - 4 * s, hx, hy, ORG, 9) + circ(hx, hy, 4.5 * s, ORG, EDGE, 2)
+        for k, (bx, by, br) in enumerate([(22, -76, 3), (29, -90, 4.5), (30, -110, 8)]):
+            a2 = 0.4 + 0.6 * abs(math.sin(t * 3 - k * 0.7))
+            post += grp(circ(cx + bx * s, cy + by * s, br * s, DARK, INK, 2), alpha=a2)
+        post += grp(txt(cx + 30 * s, cy - 104 * s, "?", 11 * s, ORG), alpha=0.4 + 0.6 * abs(math.sin(t * 3 - 1.4)))
+    if arms == "celebrate":
+        for k in range(9):
+            f = (t * 1.3 + k * 0.11) % 1
+            x = cx + (-36 + 9 * k) * s + 4 * s * math.sin(t * 5 + k)
+            y = cy - 112 * s + f * 38 * s
+            col = ORG if k % 2 == 0 else INK
+            post += grp(rect(x - 2.5 * s, y - 2.5 * s, 5 * s, 5 * s, col, col, 1), rot=t * 200 + k * 40, cx=x, cy=y, alpha=min(1, f * 6) * (1 - f * 0.5))
     o += poly([(cx - 30 * s, cy + 75 * s), (cx - 29 * s, cy - 4 * s), (cx - 18 * s, cy - 24 * s), (cx + 18 * s, cy - 24 * s),
                (cx + 29 * s, cy - 4 * s), (cx + 30 * s, cy + 75 * s)], ORG, EDGE, 2.5)
     o += circ(cx, cy - 42 * s, 26 * s, ORG, EDGE, 2.5)
     o += f'<ellipse cx="{cx}" cy="{cy - 42 * s}" rx="{13 * s}" ry="{15 * s}" fill="#0b0b0d"/>'
     o += poly([(cx - 16 * s, cy + 30 * s), (cx + 16 * s, cy + 30 * s), (cx + 16 * s, cy + 50 * s), (cx - 16 * s, cy + 50 * s)], "none", "#a63e00", 2.5)
-    return o
+    if arms == "run":
+        o = grp(o, rot=9 + 2 * math.sin(t * 14), cx=cx, cy=cy + 75 * s)
+    return pre + o + post
 
 
 def _motion(m, t, ph, amp=1.0):
@@ -65,6 +100,18 @@ HEROPOS = {"hero_scene": (130, 200, 1.25), "hero_center": (340, 250, 1.1), "char
            "center": (95, 215, 1.0), "split": (340, 225, 0.9), "versus": (340, 250, 0.7)}
 
 
+def _strip(spec):
+    """Scene with "text": "none" shows no words at all: no prop labels, no callout, no chart labels."""
+    if spec.get("text") != "none":
+        return spec
+    sp = dict(spec)
+    sp["callout"] = None
+    sp["objects"] = [dict(o, label="") for o in (spec.get("objects") or []) if isinstance(o, dict)]
+    if isinstance(spec.get("chart"), dict):
+        sp["chart"] = {**{k: v for k, v in spec["chart"].items() if k != "labels"}, "_notext": True}
+    return sp
+
+
 def _slots(spec):
     lay = spec.get("layout", "center")
     if lay not in LAYOUTS:
@@ -78,6 +125,7 @@ def _slots(spec):
 
 def centers(spec):
     """Scene-space centres of everything the camera can focus on (objects first, then the hero)."""
+    spec = _strip(spec)
     lay, objs, slots = _slots(spec)
     c = [slots[min(i, len(slots) - 1)] for i in range(len(objs))]
     if lay == "chart":
@@ -124,12 +172,14 @@ def _chart(c, t, callout):
         o = (f'<circle cx="340" cy="195" r="{r}" fill="none" stroke="{PANEL3}" stroke-width="26"/>'
              f'<circle cx="340" cy="195" r="{r}" fill="none" stroke="{ORG}" stroke-width="26" stroke-dasharray="{fill:.1f} {circum:.1f}"'
              f' transform="rotate(-90 340 195)"/>')
-        o += txt(340, 210, f"{int(round(val * ez(t / 1.3)))}%", 44)
+        if not c.get("_notext"):
+            o += txt(340, 210, f"{int(round(val * ez(t / 1.3)))}%", 44)
     elif kind == "compare":
         ratio = float(c.get("ratio", 2))
         g1, g2 = ez(t / 0.8), ez((t - 1.0) / 1.2)
         o += _bar(220, yb, 90, 70, g1, False) + _bar(400, yb, 90, min(185, 70 * ratio), g2, True)
-        o += grp(txt(445, yb - min(185, 70 * ratio) - 14, f"x{ratio:g}", 36, ORG), alpha=ez((t - 2.2) / 0.5))
+        if not c.get("_notext"):
+            o += grp(txt(445, yb - min(185, 70 * ratio) - 14, f"x{ratio:g}", 36, ORG), alpha=ez((t - 2.2) / 0.5))
         lb = c.get("labels")
         if lb and len(lb) >= 2:
             o += txt(265, yb + 28, str(lb[0])[:14], 16) + txt(445, yb + 28, str(lb[1])[:14], 16)
@@ -154,6 +204,7 @@ def _link_pts(lay, pos, scs):
 
 def bbox(spec):
     """Scene-space box (x0, y0, x1, y1) around everything that must stay on screen: objects, labels, hero, chart, callout."""
+    spec = _strip(spec)
     lay, objs, slots = _slots(spec)
     sc = SCALES.get(lay, 1.2)
     xs0, ys0, xs1, ys1 = [], [], [], []
@@ -183,6 +234,7 @@ _DIRS = [(-1, 0), (1, 0), (0, 1), (0, -1)]
 
 
 def compose(spec, t, D):
+    spec = _strip(spec)
     hype = bool(spec.get("_hype"))
     amp = 1.0 if hype else 0.45
     cont = bool(spec.get("_cont"))
@@ -207,7 +259,11 @@ def compose(spec, t, D):
         e = fx.out_back(p) if hype else ez(p)
         ddx, ddy = _DIRS[(i + int(spec.get("_seed", 0))) % 4]
         fly = (1 - e) * (1.0 if hype else 0.0)
-        o += grp(fn(cx, cy, sc, str(ob.get("label", "")), ta), dx=dx + ddx * 200 * fly, dy=dy + ddy * 120 * fly,
+        if ob.get("prop") in CHARACTERS:
+            drawn = fn(cx, cy, sc, str(ob.get("label", "")), ta, mood=ob.get("mood", "neutral"))
+        else:
+            drawn = fn(cx, cy, sc, str(ob.get("label", "")), ta)
+        o += grp(drawn, dx=dx + ddx * 200 * fly, dy=dy + ddy * 120 * fly,
                  s=(0.55 + 0.45 * e) * ms, rot=rot + ddx * 25 * fly, alpha=1 if cont else cl(p * 5), cx=cx, cy=cy)
         if hype and not cont:
             o += fx.burst(cx, cy, (ta - 0.04 - 0.16 * i - 0.30) / 0.45)
@@ -239,7 +295,7 @@ def compose(spec, t, D):
             by = 5 * amp * math.sin(2 * math.pi * 1.6 * ta) if mot == "bob" else -42 * amp * abs(math.sin(2 * math.pi * 1.0 * ta))
             run = 0.0 if (cont or not hype) else (1 - fx.out_back(cl(ta / 0.6))) * -190      # the hero runs in from the left
             run_bob = -10 * abs(math.sin(ta * 14)) * (1 - cl(ta / 0.6)) if (hype and not cont) else 0
-            o += grp(hero(hx, hy + by + run_bob, hs, pose), dx=run)
+            o += grp(hero(hx, hy + by + run_bob, hs, pose, ta), dx=run)
     if spec.get("callout"):
         cyc = 352 if lay == "chart" else 332
         q = 1 if cont else cl((ta - 0.5) / 0.3)

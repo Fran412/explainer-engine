@@ -6,7 +6,7 @@ Two planners:
 Every spec passes through validate(), so a bad LLM answer can never crash the renderer.
 """
 import json, os, re
-from .props import PROPS, PROP_DOC
+from .props import PROPS, PROP_DOC, MOOD_DOC, CHARACTERS, MOODS
 from .scene import LAYOUTS, MOTIONS, LINKS, POSES, HERO_MOTIONS, CHARTS
 
 SYSTEM = """You are the scene director for a dark-mode animated explainer channel.
@@ -17,16 +17,21 @@ Return ONLY a JSON array with one scene spec per beat, in order. Spec schema:
 {
  "headline": "2-4 WORDS IN CAPS with ONE *KEY WORD* in asterisks",
  "layout": one of %(layouts)s,
- "objects": [{"prop": <prop name>, "label": "1-2 word caption or ''", "motion": one of %(motions)s}],
+ "objects": [{"prop": <prop name>, "label": "1-2 word caption or ''", "motion": one of %(motions)s, "mood": optional, character props only: one of %(moods)s}],
  "hero": null OR {"pose": one of %(poses)s, "motion": "bob" or "jump"},
  "link": one of %(links)s,
  "chart": null OR {"kind": one of %(charts)s, "value": number (pie only), "ratio": number (compare only)},
- "callout": null OR "a number or short stat from the beat, e.g. $115.8B"
+ "callout": null OR "a number or short stat from the beat, e.g. $115.8B",
+ "text": optional; "none" hides ALL words in that scene (captions, headline, labels, callout); omit it normally
 }
 Layout object counts: center=1, split=2, row3=3, row4=4, flow=3 (a loop), hero_scene=2 (hero on the left),
 versus=2 (two sides), chart=1 (optional extra object; uses "chart"), hero_center=3 (hero in the middle).
 Props (use ONLY these names):
 %(props)s
+%(mooddoc)s
+Hero poses: down/up/fwd/shrug/left_up/right_up are static; run = arriving or hurrying, point = showing or directing attention,
+think = deciding or wondering, celebrate = a win (use with motion "jump"). Prefer characters (people props) over the generic
+"person" whenever the beat names a role; use a crowd for groups.
 
 The user message may include "visual_script": the director's visual storyboard for the WHOLE video, written separately from the
 narration. Match each beat to the part of it that covers the same moment (by order and content) and design that beat's scene(s)
@@ -45,13 +50,15 @@ Rules:
 - Use the hero when the beat is about "you", a person's feeling, or a decision (about 1 in 3 scenes).
 - Use link "coins" when money flows between objects, "arrow" for cause/effect, "loop" with flow layout for cycles.
 - Put real numbers from the beat into "callout" or the chart value. Never invent numbers.
+- If the visual script or a beat's visual direction asks for no text, no words, no captions, no subtitles or a clean/textless
+  shot for that part, set "text": "none" on that scene (or on that shot only). Never set it otherwise.
 - Headline wording must come from the beat. No emojis. No punctuation except ? and $ and %%."""
 
 
 def _prompt_system():
     return SYSTEM % {
         "layouts": list(LAYOUTS), "motions": MOTIONS, "poses": POSES, "links": LINKS, "charts": CHARTS,
-        "props": "\n".join(f"- {k}: {v}" for k, v in PROP_DOC.items()),
+        "props": "\n".join(f"- {k}: {v}" for k, v in PROP_DOC.items()), "moods": MOODS, "mooddoc": MOOD_DOC,
     }
 
 
@@ -105,7 +112,10 @@ def _validate_one(spec, text=""):
             continue
         p = o.get("prop") if o.get("prop") in PROPS else "question"
         m = o.get("motion") if o.get("motion") in MOTIONS else "float"
-        objs.append({"prop": p, "label": str(o.get("label", ""))[:16], "motion": m})
+        ob = {"prop": p, "label": str(o.get("label", ""))[:16], "motion": m}
+        if p in CHARACTERS and o.get("mood") in MOODS and o.get("mood") != "neutral":
+            ob["mood"] = o["mood"]
+        objs.append(ob)
     if not objs and lay != "chart":
         objs = [{"prop": "lightbulb", "label": "", "motion": "float"}]
         lay = "center"
@@ -124,7 +134,26 @@ def _validate_one(spec, text=""):
     out = {"headline": _headline_fix(s.get("headline"), text), "layout": lay, "objects": objs, "hero": h,
            "link": s.get("link") if s.get("link") in LINKS else "none", "chart": ch,
            "callout": (str(s["callout"])[:14] if s.get("callout") else None)}
+    if str(s.get("text", "")).strip().lower() in ("none", "off", "hide", "hidden", "no", "false") or s.get("text") is False:
+        out["text"] = "none"
     return out
+
+
+NOTEXT_RE = re.compile(r"\b(?:no|without|hide|hidden|zero)\s+(?:any\s+)?(?:on[- ]screen\s+)?(?:captions?|text|words|subtitles|titles|headlines?)\b"
+                       r"|\b(?:text|caption|subtitle)[- ]?(?:less|free)\b|\bclean (?:shot|visual|frame)\b", re.I)
+NOTEXT_ALL_RE = re.compile(r"(?im)^\s*(?:no\s+(?:on[- ]screen\s+)?(?:captions?|text|words|subtitles)(?:\s+(?:anywhere|at all|on screen))?"
+                           r"|(?:captions?|text|words|subtitles)\s*[:=]\s*(?:off|none|no))\s*[.!]?\s*$")
+
+
+def wants_no_text(beat):
+    """True when a beat's own visual direction (or one of its cues) asks for no words on screen."""
+    bits = [beat.get("visual") or ""] + [c.get("text", "") for c in (beat.get("cues") or []) if isinstance(c, dict)]
+    return bool(NOTEXT_RE.search(" | ".join(bits)))
+
+
+def visuals_ask_no_text_everywhere(visuals):
+    """True when the visual script has a line on its own such as "NO CAPTIONS" or "Captions: off"."""
+    return bool(visuals and NOTEXT_ALL_RE.search(visuals))
 
 
 def extract_specs(raw, n):
@@ -229,6 +258,10 @@ class LLMPlanner:
                 got = self.fallback.plan(part)
             for b, sp in zip(part, got):
                 v = validate(sp, b["text"])
+                if wants_no_text(b):
+                    v["text"] = "none"
+                    for sh in v.get("shots") or []:
+                        sh["text"] = "none"
                 specs.append(v)
                 recent.append({"layout": v["layout"], "props": [o["prop"] for o in v["objects"]]})
         return specs
@@ -241,7 +274,10 @@ KW = [
     (("sec ", "investigat", "audit", "scrutiny", "inquiry", "regulator"), "magnifier"), (("report", "filing", "accounting", "accounts", "statement"), "document"),
     (("news", "reuters", "headline", "press"), "newspaper"), (("country", "countries", "global", "world", "geograph"), "globe"),
     (("company", "companies", "business", "headquarters", "firm"), "building"), (("bank", "loan", "lender", "borrow", "debt"), "bank"),
-    (("investor", "customer", "people", "person", "founder", "billionaire"), "person"), (("grow", "boom", "launch", "surge", "rocket"), "rocket"),
+    (("doctor", "physician", "medical", "patient", "hospital", "clinic"), "doctor"), (("nurse", "nursing", "caregiver"), "nurse"),
+    (("developer", "programmer", "engineer", "coder"), "developer"), ((" ceo ", "executive", "boss", "manager", "founder", "banker", "businessman", "billionaire"), "businessperson"),
+    (("customer", "shopper", "buyer", "client"), "customer"), (("child", " kid ", " kids ", "student"), "kid"),
+    (("crowd", "people", "public", "audience", "population", "employees", "workers"), "crowd"), (("investor", "person"), "person"), (("grow", "boom", "launch", "surge", "rocket"), "rocket"),
     (("win", "record", "success", "champion", "best"), "trophy"), (("time", "year", "week", "day", "hour", "deadline"), "clock"),
     (("idea", "lesson", "insight", "realize", "understand"), "lightbulb"), (("risk", "danger", "crisis", "collapse", "crash"), "fire"),
     (("safe", "protect", "hedge", "secure"), "shield"), (("power", "electric", "energy"), "bolt"), (("cloud",), "cloud"),
@@ -252,6 +288,24 @@ KW = [
     (("ai ", "agent", "model", "bot"), "robot"), (("calendar", "reminder", "schedule"), "calendar"), (("app ", "apps", "window", "editor", "code", "developer", "javascript", "python", "api"), "laptop"),
     (("server", "self-hosted", "hosted"), "datacentre"), (("checkmark", "approved", "success", "done"), "check"), (("error", "mistake", "wrong", "fail"), "cross"),
     (("price", "cost", "cheap", "expensive"), "tag"), (("phone", "message", "notification"), "phone"), (("no ", "not ", "never", "without"), "cross"),
+]
+
+KW += [
+    ((" car ", " cars ", "vehicle", "drive ", "driving"), "car"), ((" chair", "seat "), "chair"), ((" table", "dining"), "table"), ((" desk", "workstation"), "desk"),
+    ((" sofa", " couch", "living room"), "sofa"), ((" bed ", "sleep", "bedroom"), "bed"), ((" lamp", "lighting"), "lamp"), ((" door", "entrance", "exit "), "door"),
+    ((" window", "outside"), "window"), ((" key ", " keys ", "unlock", "access"), "key"), ((" box ", "package", "parcel", "deliver", "shipment"), "box"),
+    ((" bag ", "shopping", "purchase", "retail"), "shoppingbag"), ((" cart", "checkout", "e-commerce", "online store"), "cart"),
+    (("credit card", "debit card", "cashless", " card "), "card"), ((" wallet", "spending"), "wallet"), ((" truck", "lorry", "logistics", "freight"), "truck"),
+    ((" bus ", " buses ", "commute", "public transport"), "bus"), ((" plane", "flight", "airline", "airport", "aviation"), "plane"), ((" ship ", " ships ", "shipping", "cargo", "seaport"), "ship"),
+    ((" bike", "bicycle", "cycling"), "bicycle"), ((" train ", " trains ", "railway", "railroad"), "train"), ((" camera", "photo", "filming"), "camera"),
+    ((" tv ", "television", "broadcast"), "tv"), (("headphone", "music", "listen", "audio"), "headphones"), (("microphone", "podcast", "interview", "speech"), "microphone"),
+    ((" book", "textbook", "reading", "study", "studies"), "book"), ((" pen ", "writing", "signature", "exam"), "pen"), ((" bottle", "water ", "drink"), "bottle"),
+    ((" coffee", " tea ", " cup "), "cup"), ((" tree", "forest", "nature", "environment"), "tree"), ((" sun ", "sunny", "sunshine", "morning"), "sun"),
+    ((" moon", "night", "overnight"), "moon"), ((" star ", " stars ", "rating", "favourite", "favorite"), "star"), ((" flag", "nation", "milestone"), "flag"),
+    (("location", "address", " map ", "where "), "pin"), (("wifi", "wi-fi", "internet", "online", "network"), "wifi"), (("battery", "charge ", "charging"), "battery"),
+    (("pill", "medicine", "medication", "drug", "tablet", "dose"), "pill"), (("syringe", "injection", "vaccine", "needle"), "syringe"),
+    (("stethoscope", "check-up", "checkup", "examination"), "stethoscope"), (("ambulance", "emergency", "rescue", "accident"), "ambulance"),
+    (("hospital bed", " ward ", "admitted", "bedside"), "hospitalbed"), (("first aid", "first-aid"), "firstaid"),
 ]
 STOP = set("the a an and or but of to in on at for with from by is are was were be been it its this that these those you your we our they their he she i as so if then than when what which who how why not no do does did have has had will would can could should may might just very also".split())
 
@@ -270,13 +324,18 @@ class HeuristicPlanner:
                 for i, c in enumerate(cues):
                     nxt = cues[i + 1]["t"] if i + 1 < len(cues) else total
                     sh = self._scene(c["text"], st)
+                    if NOTEXT_RE.search(c["text"]):
+                        sh["text"] = "none"
                     sh["w"] = max(1.0, nxt - c["t"])
                     shots.append(sh)
                 spec = dict(shots[0])
                 spec["shots"] = shots
                 out.append(spec)
             else:
-                out.append(self._scene(b["text"] + (" " + b["visual"] if b.get("visual") else ""), st))
+                sp = self._scene(b["text"] + (" " + b["visual"] if b.get("visual") else ""), st)
+                if wants_no_text(b):
+                    sp["text"] = "none"
+                out.append(sp)
         return out
 
     def _scene(self, text, st):
