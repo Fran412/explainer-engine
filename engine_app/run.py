@@ -42,6 +42,23 @@ def catalog(out):
     from engine.render import png_size
     open(p, "wb").write(png_size(svg, 1400, rows * 240))
     print("wrote", p)
+    # character sheet: every character in every mood, then the hero poses
+    from engine.props import MOODS, CHARACTERS
+    from engine.scene import hero, POSES
+    chars = [n for n in PROPS if n in CHARACTERS]
+    body = ""
+    for ri, n in enumerate(chars):
+        for ci, m in enumerate(MOODS):
+            body += PROPS[n](85 + ci * 170, 70 + ri * 135, 0.85, n if ci == 0 else m, 0.37, mood=m)
+    top = len(chars) * 135
+    for i, pz in enumerate(POSES):
+        body += hero(70 + (i % 5) * 130, top + 70 + (i // 5) * 170, 0.8, pz, 0.4) + gfx.txt(70 + (i % 5) * 130, top + 160 + (i // 5) * 170, pz, 13)
+    H = top + 2 * 170
+    svg = (f'<svg width="1360" height="{H * 2}" viewBox="0 0 680 {H}" xmlns="http://www.w3.org/2000/svg">'
+           f'<rect width="680" height="{H}" fill="#0b0b0d"/>{body}</svg>')
+    p2 = os.path.join(out, "character_catalog.png")
+    open(p2, "wb").write(png_size(svg, 1360, H * 2))
+    print("wrote", p2)
 
 
 def main():
@@ -62,6 +79,7 @@ def main():
     ap.add_argument("--make-prompt", action="store_true", help="write out/prompt.txt (a prompt for ChatGPT/Claude that returns specs.json) and exit")
     ap.add_argument("--calm", action="store_true", help="turn OFF high-energy mode (caption chunks, camera moves, 2 s shots)")
     ap.add_argument("--max-shot", type=float, default=2.3, help="longest a shot may stay on one camera angle (seconds)")
+    ap.add_argument("--no-text", action="store_true", help="hide ALL captions and on-screen words in the video (captions.srt is still written)")
     ap.add_argument("--qa", help="measure how much a video moves (per-second motion report) and exit")
     ap.add_argument("--catalog", action="store_true")
     a = ap.parse_args()
@@ -120,7 +138,8 @@ def main():
             else:
                 durs.append(max(2.5, len(b["text"].split()) / 2.7 + 0.5))
     # 3) render + assemble
-    final = Rn.build(beats, specs, durs, audio, a.out, fps=a.fps, workers=a.workers, hype=not a.calm, max_shot=a.max_shot)
+    final = Rn.build(beats, specs, durs, audio, a.out, fps=a.fps, workers=a.workers, hype=not a.calm, max_shot=a.max_shot,
+                   text=not (a.no_text or P.visuals_ask_no_text_everywhere(visuals)))
     print("\nDONE:", final, f"({sum(durs):.0f}s)")
     print("captions:", os.path.join(a.out, "captions.srt"))
 
