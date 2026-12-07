@@ -71,6 +71,7 @@ class JobIn(BaseModel):
     model: str = ""
     planner: str = "heuristic"      # llm | heuristic | specs
     specs: Optional[list] = None    # required when planner == "specs"
+    text: str = "on"                # on | off  (off = no captions or on-screen words anywhere)
     limit: Optional[int] = None     # test run: first N scenes
     workers: Optional[int] = None
 
@@ -239,6 +240,8 @@ def create(j: JobIn, x_token: str = Header(None)):
         cmd += ["--specs", specs_path]
     else:
         cmd += ["--planner", j.planner]
+    if str(j.text).lower() == "off":
+        cmd += ["--no-text"]
     if j.limit:
         cmd += ["--limit", str(max(1, min(j.limit, 200)))]
     JOBS[job_id] = {"status": "queued", "progress": 0, "stage": "Queued", "log": [], "error": None, "created": time.time()}
