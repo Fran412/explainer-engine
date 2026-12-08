@@ -102,3 +102,6 @@ The AI writes a plan in a small action language (cast + timed actions tied to sp
 compiles it with word timings into a keyframed scene, and `engine/stage.py` renders it (library: `stage_lib.py`, `stage_lib2.py`,
 catalog sheets via `python run_stage.py catalog --out OUT`). Without an API key it falls back to a basic director.
 Try the hand-written Aston Martin plan: `python run_director.py demo --out OUT --workers 4`.
+
+Tool/software scenes: `python run_director.py demo_tool --out OUT` (browser, cursor, typing, workflow nodes). The interface library is in
+`engine/stage_ui.py` (window, browser, cursor, button, input, dropdown, code, terminal, file tree, table, chat, toast, node, pricing and more).

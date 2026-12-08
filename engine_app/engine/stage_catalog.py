@@ -60,7 +60,24 @@ def data():
             ("burst", P(p=0.4), 0.8, 130, "burst"), ("ripple", P(), 0.7, 130, "ripple")]
 
 
-SHEETS = {"people": people, "places": places, "vehicles": vehicles, "objects": objects, "icons": icons, "data": data}
+def ui():
+    ln_ = ["def greet(name):", "    msg = \"Hello\" + name", "    return msg  # done"]
+    return [("window", P(w=300, h=200, title="Dashboard", sidebar=80, items=["Home", "Reports", "Team"], active=1), 0.75, 130, "window"),
+            ("browser", P(w=340, h=200, url="tool.example.com", tab="Tool"), 0.75, 130, "browser"),
+            ("cursor", P(click=0.4), 2.0, 110, "cursor"), ("button", P(text="Run workflow", hl=1.0), 1.2, 130, "button"),
+            ("toggle", P(on=1.0, label="Auto-save"), 1.2, 130, "toggle"), ("input", P(text="Summarise this page", w=300), 0.95, 130, "input"),
+            ("dropdown", P(open=1.0, sel=1, options=["GPT", "Claude", "Gemini"], w=220), 0.95, 150, "dropdown"),
+            ("panel", P(title="Usage", w=240, h=140, hl=1.0), 0.95, 130, "panel"), ("tile", P(letter="N", color="purple", label="Notes", r=36), 1.0, 130, "tile"),
+            ("badge", P(text="NEW"), 1.6, 130, "badge"), ("kbd", P(keys="Ctrl K"), 1.3, 130, "kbd"),
+            ("code", P(lines=ln_, w=340), 0.9, 130, "code"), ("terminal", P(lines=["$ npm install", "added 42 packages"], w=320), 0.9, 130, "terminal"),
+            ("filetree", P(items=["src/", "  app.js", "  utils.js", "README.md"], hl=1), 0.95, 130, "filetree"),
+            ("table", P(w=360), 0.85, 130, "table"), ("toast", P(text="Deployed successfully"), 1.1, 130, "toast"),
+            ("chat", P(messages=[["user", "Write a summary"], ["bot", "Here is a short summary..."]], w=300), 0.9, 120, "chat"),
+            ("node", P(label="Send email", icon="mail", status="running"), 1.1, 130, "node"), ("node", P(label="Save to sheet", icon="database", status="done", color="teal"), 1.1, 130, "node"),
+            ("loader", P(), 1.8, 130, "loader"), ("pricing", P(name="PRO", price="$12", hl=True), 0.8, 130, "pricing"), ("tabs", P(items=["Overview", "Usage", "Billing"]), 1.2, 130, "tabs")]
+
+
+SHEETS = {"ui": ui, "people": people, "places": places, "vehicles": vehicles, "objects": objects, "icons": icons, "data": data}
 
 
 def sheet_png(name, t=0.6, cols=4, cw=330, ch=260):

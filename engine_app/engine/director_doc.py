@@ -21,6 +21,14 @@ DATA AND EFFECTS
 - halo (float): a soft glow behind the hero: color, r, op.   - sparkle (float): twinkling star.   - title (float): text, size, ls (letter spacing, set it from 28 to 11 to make it settle), ul 0-1 (underline); text (float): text, size, color, ls.
 - ecg (special): a heartbeat line across the frame: head 0-1 (how far it has drawn), amp (beat height; 0.04 is a flatline), color, scroll. Place at x 0, y 0.43.   - deaths (float): row of n marks, set "shown" 0..n to stamp them one by one.
 - clapper (float): text, open 0-1 (set open from 1 to 0 with ease snap to clap).   - xmark (float): big red X, p 0-1.
+SOFTWARE / INTERFACE (all float; for explaining tools and apps. Generic UI only, never real brand logos; use tile with a letter for "a tool")
+- browser: w,h, url (typed out with p), tab.   - window: w,h, title, sidebar (px width), items [labels], active index.   - panel: w,h, title, hl 0-1 (highlight ring).
+- cursor: the mouse pointer. Move it with the move action; click by setting click 0 (instantly) then 1 over 0.3s.
+- button: text, color, press 0-1 (squash when clicked: set to 1 then back to 0), hl 0-1 (glow).   - toggle: on 0-1, label.   - input: text, p 0-1 (typing progress), placeholder, label, w, focus.   - dropdown: options [..], sel index, open 0-1.
+- code: lines ["..",".."], p 0-1 (typed out with a caret), w, title.   - terminal: lines ["$ cmd","output"], p 0-1 (typed).   - filetree: items ["src/","  app.js"], p 0-1 reveals, hl index.   - table: columns [..], rows [[..]], p 0-1 reveals rows, hl row.
+- chat: messages [["user","text"],["bot","text"]], p 0-1 reveals messages.   - toast: text, icon, color, p 0-1 slides in.   - node: a workflow step: label, icon (any icon name), color, status idle|running|done|error (set it to change).   - loader: type spinner|bar, value.
+- tile: letter, color, label, r (a generic app icon).   - badge: text, color.   - kbd: keys "Ctrl K".   - tabs: items, active.   - pricing: name, price, per, features [..], hl.
+- For tool explainers: put the interface on stage, move the cursor to what you are talking about, click it, type text with p, and let results appear (nodes, toasts, code). Connect steps with arrow or flow actors.
 - car props you can animate with set: cracks 0-1 (cracks appear/heal), glow 0-1 (gold aura). Any numeric prop can be tweened with set."""
 
 _EX = {

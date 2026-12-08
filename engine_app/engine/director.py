@@ -421,7 +421,8 @@ def compile_plans(chapters, beats_t, no_text=False):
         a["keys"] = {k: v for k, v in a["keys"].items() if v}
         actors.append(a)
     caps = [] if no_text else make_captions(beats_t, hl)
-    return {"duration": round(dur, 3), "captions": caps, "actors": actors}, ws
+    ground = any((validate_plan(pl)[0].get("world") or {}).get("ground", True) is not False for pl, _ in chapters)
+    return {"duration": round(dur, 3), "captions": caps, "actors": actors, "ground": ground}, ws
 
 
 def beats_with_times(beats, durs):
@@ -447,8 +448,8 @@ CANVAS. Coordinates are fractions of the frame: x 0 (left) .. 1 (right); y 0 (to
 The top 18% is reserved for captions (the engine writes them from the narration): put nothing important above y 0.2. Chips and counters live at y 0.24-0.34.
 Standing things (people, buildings, vehicles on the ground) use y "ground". Floating things (icons, documents, counters) use a y fraction.
 
-OUTPUT. One JSON object, nothing else:
-{{"cast": [ {{"id": "short_id", "kind": "<kind>", "x": 0.5, "y": "ground", "s": 1.0, "z": 0, "flip": 1, "visible": false, "props": {{...}}, "attach": {{"to": "id", "dx": 0, "dy": -150}} }} ],
+OUTPUT. One JSON object, nothing else. Add "world": {{"ground": false}} when the scene has no standing objects (software screens, diagrams, data) so no ground line is drawn:
+{{"world": {{}}, "cast": [ {{"id": "short_id", "kind": "<kind>", "x": 0.5, "y": "ground", "s": 1.0, "z": 0, "flip": 1, "visible": false, "props": {{...}}, "attach": {{"to": "id", "dx": 0, "dy": -150}} }} ],
  "beats": [ {{"n": <beat number>, "hl": ["WORDS","TO","HIGHLIGHT"], "actions": [ ... ]}} ]}}
 
 Declare every persistent thing in "cast" (hidden until an action shows it). Then give each beat a few actions, tied to the spoken words:

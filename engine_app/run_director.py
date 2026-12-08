@@ -17,8 +17,9 @@ ap.add_argument("--limit", type=float, default=0, help="only render the first N 
 a = ap.parse_args()
 os.makedirs(a.out, exist_ok=True)
 t0 = time.time()
-if a.src == "demo":
-    from engine import director_demo as DD
+if a.src in ("demo", "demo_tool"):
+    import importlib
+    DD = importlib.import_module("engine.director_demo" + ("_tool" if a.src == "demo_tool" else ""))
     beats = [{"id": n, "text": t} for n, t in DD.BEATS]
 else:
     raw = open(a.src, encoding="utf-8").read()
@@ -26,7 +27,7 @@ else:
     beats = [{"id": i + 1, "text": p} for i, p in enumerate(paras)]
 durs = [max(2.5, len(b["text"].split()) / 2.7 + 0.5) for b in beats]
 bts = D.beats_with_times(beats, durs)
-if a.src == "demo":
+if a.src in ("demo", "demo_tool"):
     chapters = [(DD.plan(), bts)]
 elif a.plan:
     chapters = [(json.load(open(a.plan)), bts)]
