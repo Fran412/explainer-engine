@@ -1,0 +1,56 @@
+"""What the AI director is told about the drawing library, plus one worked example."""
+import json
+
+KIND_DOC = """PEOPLE
+- person (ground): outfit suit|coat|scrubs|hoodie|dress|casual; color; hair short|long|bun|afro|cap|bowler|hijab; skin light|tan|brown|dark|deep; pose stand|point|hold|cheer|shock|think; accessory none|briefcase|phone|clipboard|bag|laptop|papers|megaphone. "flip":-1 makes it face left (do that for anyone entering from the right). Walks automatically when moved sideways. Height about 0.2 of the frame at s=1.3.
+- crowd (ground): n, color, bounce(true)
+PLACES AND SCENERY
+- building (ground): type office|tower|bank|shop|house|factory|hospital|warehouse|school; sign (text); accent color; lit 0-1. Use s 0.8-1.2.
+- workshop (ground): a small garage/shop with a lit door. props sign (text), glow 0-1 (set glow up to light the door).   - lamp (ground): street lamp with a glow.
+- skyline (ground, wide), tree (ground), cloud (float), road (ground, props speed), water (ground), hill (special: a slope on the right; leave x 0, y 0), signboard (ground, props text; for placing on a hill give y in pixels from the hill)
+VEHICLES
+- car (ground; color), car_vintage (ground; 1910s green racer with a driver), f1 (ground; color), truck/bus/van (ground; text), ship (ground), plane (float), rocket (float). Wheels turn when they move. Use s 1.6-1.9 for the hero car.
+OBJECTS
+- document (float; title, seal color, lines), docstack (ground; n pages), money (float; type bill|coin|coinstack|bag|safe|card; symbol; safe has open 0-1), phone (float; ring 0-1 shakes it), laptop (ground; screen code|chart|video), server (ground; n), tv (ground), table (ground)
+- icon (float): name check|cross|warning|lock|unlock|shield|search|key|gear|bulb|bell|heart|star|bolt|flag|pin|cloud|mail|chat|fire|clock|globe|eye|user|up|down|dollar|naira|wifi|play|code|database|chip|bank|bug|question|exclaim; color; r (radius, default 34; use s to scale)
+DATA AND EFFECTS
+- counter (float): value, fmt money|int|pct|dec, prefix, suffix, color, size, label. Animate with the count action.   - number (float): value, size, color (big blue year).
+- bar (float): value 0-1, label, color.   - gauge (float): value 0-1, label.   - chart (float): type bars|line|pie|donut, data [numbers], p 0-1 (set p from 0 to 1 to draw it), label.
+- timeline (float): marks [[0-1,"label"],...], p 0-1 (set p to reveal), w.   - arrow (float): dx, dy, bend, color, p 0-1 (draws on).   - flow (float): dx, dy, item coin|doc|bill|dot, n, speed (items travel along a line).
+- burst (float): p 0-1 (impact lines).   - ripple (float).   - stamp: use the stamp action.   - chip: use the chip action (or declare one in cast to animate it).
+- halo (float): a soft glow behind the hero: color, r, op.   - sparkle (float): twinkling star.   - title (float): text, size, ls (letter spacing, set it from 28 to 11 to make it settle), ul 0-1 (underline); text (float): text, size, color, ls.
+- ecg (special): a heartbeat line across the frame: head 0-1 (how far it has drawn), amp (beat height; 0.04 is a flatline), color, scroll. Place at x 0, y 0.43.   - deaths (float): row of n marks, set "shown" 0..n to stamp them one by one.
+- clapper (float): text, open 0-1 (set open from 1 to 0 with ease snap to clap).   - xmark (float): big red X, p 0-1.
+- car props you can animate with set: cracks 0-1 (cracks appear/heal), glow 0-1 (gold aura). Any numeric prop can be tweened with set."""
+
+_EX = {
+    "cast": [
+        {"id": "halo", "kind": "halo", "x": 0.5, "y": 0.64, "z": -5, "props": {"color": "#2c4bff", "r": 330, "op": 0.6}},
+        {"id": "ecg", "kind": "ecg", "x": 0, "y": 0.43, "z": 1, "props": {"x0": 40, "x1": 984, "head": 0.03, "amp": 1.0, "color": "#27d17f", "scroll": 0.5}},
+        {"id": "car", "kind": "car", "x": 0.5, "y": "ground", "s": 1.85, "z": 2, "props": {"color": "#e6eaf4"}},
+        {"id": "deaths", "kind": "deaths", "x": 0.5, "y": 0.26, "z": 3, "props": {"n": 7, "shown": 0}},
+    ],
+    "beats": [
+        {"n": 1, "hl": ["DIED", "SEVEN", "TIMES"], "actions": [
+            {"do": "enter", "who": "halo", "from": "fade", "at": "start", "dur": 0.6},
+            {"do": "enter", "who": "car", "from": "fade", "at": "start", "dur": 0.4},
+            {"do": "enter", "who": "ecg", "from": "fade", "at": "start"},
+            {"do": "set", "who": "ecg", "prop": "head", "value": 0.2, "at": "start", "dur": 0.9},
+            {"do": "set", "who": "ecg", "prop": "color", "value": "#ff4b4b", "at": "died"},
+            {"do": "set", "who": "ecg", "prop": "head", "value": 1.0, "at": "died", "dur": 1.3, "ease": "linear"},
+            {"do": "set", "who": "ecg", "prop": "amp", "value": 0.04, "at": "died", "dur": 1.3},
+            {"do": "enter", "who": "deaths", "from": "fade", "at": "died"},
+            {"do": "set", "who": "deaths", "prop": "shown", "value": 7, "at": "died", "dur": 1.2, "ease": "linear"},
+            {"do": "flash", "at": "times", "strength": 0.45}]},
+        {"n": 2, "hl": ["IMMORTAL"], "actions": [
+            {"do": "hide", "who": "deaths", "at": "start"},
+            {"do": "chip", "text": "JAMES BOND", "color": "blue", "x": 0.5, "y": 0.27, "at": "James", "until": "save"},
+            {"do": "chip", "text": "COULDN'T SAVE IT", "color": "red", "x": 0.5, "y": 0.27, "at": "save", "until": "but"},
+            {"do": "set", "who": "car", "prop": "cracks", "value": 1.0, "at": "save", "dur": 0.7},
+            {"do": "chip", "text": "IMMORTAL", "color": "gold", "x": 0.5, "y": 0.27, "at": "immortal"},
+            {"do": "set", "who": "car", "prop": "cracks", "value": 0.0, "at": "immortal", "dur": 0.8},
+            {"do": "set", "who": "car", "prop": "glow", "value": 1.0, "at": "immortal", "dur": 0.8},
+            {"do": "set", "who": "ecg", "prop": "color", "value": "#27d17f", "at": "immortal"},
+            {"do": "set", "who": "ecg", "prop": "amp", "value": 1.15, "at": "immortal", "dur": 0.6}]},
+    ]}
+EXAMPLE = json.dumps(_EX, separators=(",", ":"))

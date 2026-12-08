@@ -41,7 +41,7 @@ TTS_SPEED = os.environ.get("WORKER_TTS_SPEED", "1.0")                  # 1.0 nor
 HYPE = os.environ.get("WORKER_HYPE", "1") != "0"                      # high-energy look: caption chunks, camera moves, short shots
 MAX_SHOT = os.environ.get("WORKER_MAX_SHOT", "2.3")
 ID_RE = re.compile(r"[0-9a-f]{32}")
-FILES = {"video.mp4", "captions.srt", "voiceover.wav", "specs.json"}
+FILES = {"video.mp4", "captions.srt", "voiceover.wav", "specs.json", "plan.json"}
 JOBS = {}
 RUN_LOCK = threading.Semaphore(1)   # one render at a time (CPU bound)
 app = FastAPI(title="Explainer worker")
@@ -71,6 +71,7 @@ class JobIn(BaseModel):
     model: str = ""
     planner: str = "heuristic"      # llm | heuristic | specs
     specs: Optional[list] = None    # required when planner == "specs"
+    style: str = "classic"          # classic | stage (one continuous directed scene, beta)
     text: str = "on"                # on | off  (off = no captions or on-screen words anywhere)
     limit: Optional[int] = None     # test run: first N scenes
     workers: Optional[int] = None
@@ -132,12 +133,19 @@ def run_job(job_id, cmd, env):
             for line in p.stdout:
                 line = line.rstrip()
                 job["log"] = (job["log"] + [line])[-60:]
+                if line.startswith("Directing"):
+                    job["stage"] = "Directing the scene..."
                 if line.startswith("Planning"):
                     job["stage"] = "Designing scenes..."
                 m = re.search(r"voice (\d+)/(\d+)", line)
                 if m:
                     job["progress"] = round(30 * int(m.group(1)) / int(m.group(2)))
                     job["stage"] = f"Voice {m.group(1)}/{m.group(2)}"
+                    save_state(job_id)
+                m = re.search(r"segment (\d+)/(\d+)", line)
+                if m:
+                    job["progress"] = round(30 + 68 * int(m.group(1)) / int(m.group(2)))
+                    job["stage"] = f"Rendering {m.group(1)}/{m.group(2)}"
                     save_state(job_id)
                 m = re.search(r"scene (\d+)/(\d+)", line)
                 if m:
@@ -212,7 +220,7 @@ def create(j: JobIn, x_token: str = Header(None)):
         raise HTTPException(400, "ELEVENLABS_API_KEY is not set on the worker")
     if j.planner == "llm" and not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("OPENAI_API_KEY")):
         raise HTTPException(400, "No planner key on the worker: set ANTHROPIC_API_KEY, or OPENAI_API_KEY with OPENAI_BASE_URL and PLANNER_MODEL")
-    if j.planner == "specs" and not j.specs:
+    if j.style != "stage" and j.planner == "specs" and not j.specs:
         raise HTTPException(400, "Paste your specs JSON")
     if any(JOBS[k]["status"] in ("queued", "running") for k in JOBS) and sum(1 for k in JOBS if JOBS[k]["status"] == "queued") >= 3:
         raise HTTPException(429, "Worker is busy, try again in a few minutes")
@@ -230,11 +238,13 @@ def create(j: JobIn, x_token: str = Header(None)):
         model = j.model.strip() or (os.environ.get("FISH_MODEL", "s2.1-pro-free") if j.provider == "fish" else "")
         if model:
             cmd += ["--tts-model", model[:60]]
-    if visuals and j.planner == "llm":
+    if visuals and (j.planner == "llm" or j.style == "stage"):
         vp = os.path.join(out, "visuals.txt")
         open(vp, "w", encoding="utf-8").write(visuals)
         cmd += ["--visuals", vp]
-    if j.planner == "specs":
+    if j.style == "stage":
+        cmd += ["--style", "stage", "--planner", "llm" if j.planner == "llm" else "heuristic"]
+    elif j.planner == "specs":
         specs_path = os.path.join(out, "input_specs.json")
         json.dump(j.specs, open(specs_path, "w"))
         cmd += ["--specs", specs_path]

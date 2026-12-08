@@ -79,6 +79,7 @@ def main():
     ap.add_argument("--make-prompt", action="store_true", help="write out/prompt.txt (a prompt for ChatGPT/Claude that returns specs.json) and exit")
     ap.add_argument("--calm", action="store_true", help="turn OFF high-energy mode (caption chunks, camera moves, 2 s shots)")
     ap.add_argument("--max-shot", type=float, default=2.3, help="longest a shot may stay on one camera angle (seconds)")
+    ap.add_argument("--style", choices=["classic", "stage"], default="classic", help="stage = one continuous story scene directed by the AI (beta)")
     ap.add_argument("--no-text", action="store_true", help="hide ALL captions and on-screen words in the video (captions.srt is still written)")
     ap.add_argument("--qa", help="measure how much a video moves (per-second motion report) and exit")
     ap.add_argument("--catalog", action="store_true")
@@ -109,17 +110,19 @@ def main():
         return
     json.dump(beats, open(os.path.join(a.out, "beats.json"), "w"), indent=1)
     # 1) plan
-    if a.specs:
-        specs = [P.validate(s, b["text"]) for s, b in zip(json.load(open(a.specs)), beats)]
-        if len(specs) < len(beats):
-            raise SystemExit(f"{a.specs} has {len(specs)} specs for {len(beats)} beats")
-    else:
-        mode = a.planner or ("llm" if (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("OPENAI_API_KEY")) else "heuristic")
-        print(f"Planning scenes ({mode})...")
-        specs = P.LLMPlanner().plan(beats, visuals) if mode == "llm" else P.HeuristicPlanner().plan(beats)
-        if mode == "heuristic":
-            specs = [P.validate(s, b["text"]) for s, b in zip(specs, beats)]
-    json.dump(specs, open(os.path.join(a.out, "specs.json"), "w"), indent=1)
+    specs = []
+    if a.style != "stage":
+        if a.specs:
+            specs = [P.validate(s, b["text"]) for s, b in zip(json.load(open(a.specs)), beats)]
+            if len(specs) < len(beats):
+                raise SystemExit(f"{a.specs} has {len(specs)} specs for {len(beats)} beats")
+        else:
+            mode = a.planner or ("llm" if (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("OPENAI_API_KEY")) else "heuristic")
+            print(f"Planning scenes ({mode})...")
+            specs = P.LLMPlanner().plan(beats, visuals) if mode == "llm" else P.HeuristicPlanner().plan(beats)
+            if mode == "heuristic":
+                specs = [P.validate(s, b["text"]) for s, b in zip(specs, beats)]
+        json.dump(specs, open(os.path.join(a.out, "specs.json"), "w"), indent=1)
     # 2) voice
     audio, durs = None, []
     if a.tts.lower() != "none":
@@ -138,6 +141,25 @@ def main():
             else:
                 durs.append(max(2.5, len(b["text"].split()) / 2.7 + 0.5))
     # 3) render + assemble
+    no_text = a.no_text or P.visuals_ask_no_text_everywhere(visuals)
+    if a.style == "stage":
+        from engine import director as Dr, stage as St
+        bts = Dr.beats_with_times(beats, durs)
+        mode = a.planner or ("llm" if (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("OPENAI_API_KEY")) else "basic")
+        print(f"Directing the scene ({'AI' if mode == 'llm' else 'basic'})...", flush=True)
+        chapters = (Dr.LLMDirector().plan(bts, visuals) if mode == "llm" else Dr.HeuristicDirector().plan(bts, visuals))
+        json.dump([c[0] for c in chapters], open(os.path.join(a.out, "plan.json"), "w"), indent=1)
+        spec, warns = Dr.compile_plans(chapters, bts, no_text=no_text)
+        for w in warns[:12]:
+            print("  note:", w)
+        final = St.render(spec, os.path.join(a.out, "video.mp4"), a.fps, workers=a.workers or max(1, min(os.cpu_count() or 1, 4)),
+                          audio=list(zip(audio, durs)) if audio else None)
+        t = 0.0
+        with open(os.path.join(a.out, "captions.srt"), "w") as fh:
+            for i, c in enumerate(spec["captions"]):
+                fh.write(f"{i + 1}\n{Rn.srt_time(c['t0'])} --> {Rn.srt_time(c['t1'])}\n{c['text']}\n\n")
+        print("\nDONE:", final, f"({sum(durs):.0f}s)")
+        return
     final = Rn.build(beats, specs, durs, audio, a.out, fps=a.fps, workers=a.workers, hype=not a.calm, max_shot=a.max_shot,
                    text=not (a.no_text or P.visuals_ask_no_text_everywhere(visuals)))
     print("\nDONE:", final, f"({sum(durs):.0f}s)")

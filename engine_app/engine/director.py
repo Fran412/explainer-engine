@@ -1,0 +1,554 @@
+"""The director: script -> stage scene.
+
+The AI never writes pixels or keyframes. It writes a PLAN in a small action language:
+
+  {"cast":  [{"id": "car", "kind": "car", "x": 0.5, "y": "ground", "s": 1.85, "props": {"color": "#c9d0e4"}}, ...],
+   "beats": [{"n": 1, "hl": ["DIED", "SEVEN"], "actions": [
+        {"do": "enter", "who": "car", "from": "fade", "at": "start"},
+        {"do": "chip", "text": "JAMES BOND", "color": "blue", "x": 0.5, "y": 0.26, "at": "James", "until": "save"}]}]}
+
+and this module compiles it, using the narration's word timings, into the keyframed stage spec that engine.stage renders.
+"""
+import json
+import math
+import re
+
+from . import stage as S
+
+W, H, GROUND = S.W, S.H, S.GROUND
+NO_TEXT_KINDS = {"chip", "text", "title", "stamp"}
+COLORISH = {"color", "skin", "coat", "pants", "tie", "hair_color", "hi", "accent", "bag", "screen", "body", "rim"}
+HEX = re.compile(r"^#[0-9a-fA-F]{3,8}$")
+NAMED = set(S.C) | {"silver", "navy", "slate", "brown", "money", "paper", "yellow", "purple", "teal", "orange", "pink", "white"}
+
+
+def _warn(ws, msg):
+    if len(ws) < 60:
+        ws.append(msg)
+
+
+# ------------------------------------------------------------------------------------------------ word timing
+def _norm(w):
+    return re.sub(r"[^a-z0-9$%]", "", str(w).lower())
+
+
+def estimate_words(text, t0, dur, tail=0.4):
+    """Spread the words of a beat over its audio. Real TTS word timestamps can replace this later."""
+    words = text.split()
+    if not words:
+        return []
+    span = max(0.5, dur - tail - 0.05)
+    wts = []
+    for w in words:
+        base = len(re.sub(r"\W", "", w)) + 2.0
+        pause = 4.0 if w[-1:] in ".?!" else (2.0 if w[-1:] in ",;:" else 0.0)
+        wts.append((base, pause))
+    tot = sum(a + b for a, b in wts)
+    t, out = t0 + 0.05, []
+    for w, (a, b) in zip(words, wts):
+        d = span * a / tot
+        out.append({"raw": w, "norm": _norm(w), "a": t, "b": t + d})
+        t += span * (a + b) / tot
+    return out
+
+
+class BeatT:
+    def __init__(self, n, text, t0, dur, words=None):
+        self.n, self.text, self.t0, self.dur = n, text, t0, dur
+        self.words = words if words is not None else estimate_words(text, t0, dur)
+
+
+def tref(bt, ref, default, ws=None):
+    """Resolve a time reference inside beat bt: 'start' | 'end' | seconds | a spoken word | {'word':..,'nth':..}."""
+    if ref is None:
+        return default
+    if isinstance(ref, bool):
+        return default
+    if isinstance(ref, (int, float)):
+        return bt.t0 + max(0.0, min(bt.dur, float(ref)))
+    nth = 1
+    if isinstance(ref, dict):
+        nth, ref = int(ref.get("nth", 1)), ref.get("word", "")
+    ref = str(ref)
+    if ref == "start":
+        return bt.t0
+    if ref in ("end", "beat_end"):
+        return bt.t0 + bt.dur
+    key = _norm(ref.replace("word:", ""))
+    hits = [w for w in bt.words if w["norm"] == key] or [w for w in bt.words if key and w["norm"].startswith(key)]
+    if len(hits) >= nth >= 1:
+        return hits[nth - 1]["a"]
+    if ws is not None:
+        _warn(ws, f"beat {bt.n}: time reference '{ref}' not found in the narration; used the default")
+    return default
+
+
+# ------------------------------------------------------------------------------------------------ captions
+def make_captions(beats, hl_by_beat, maxc=19, maxw=3):
+    caps = []
+    for bt in beats:
+        hl = {_norm(h) for h in hl_by_beat.get(bt.n, [])}
+        chunks, cur = [], []
+        for w in bt.words:
+            cur.append(w)
+            line = " ".join(x["raw"] for x in cur)
+            if w["raw"][-1:] in ".?!,;:" or len(cur) >= maxw or len(line) >= maxc:
+                chunks.append(cur)
+                cur = []
+        if cur:
+            chunks.append(cur)
+        # merge a tiny last chunk
+        if len(chunks) >= 2 and len(" ".join(x["raw"] for x in chunks[-1])) <= 3:
+            chunks[-2] += chunks.pop()
+        for i, ch in enumerate(chunks):
+            t0 = ch[0]["a"]
+            t1 = chunks[i + 1][0]["a"] if i + 1 < len(chunks) else bt.t0 + bt.dur
+            text = " ".join(x["raw"] for x in ch).upper()
+            auto = [x["raw"].upper() for x in ch if re.search(r"\d", x["raw"]) or x["raw"].isupper() and len(x["raw"]) > 1]
+            hs = [x["raw"].upper() for x in ch if x["norm"] in hl] or ([] if hl_by_beat.get(bt.n) is not None else auto)
+            caps.append({"t0": round(t0, 3), "t1": round(t1, 3), "text": text, "hl": hs})
+    return caps
+
+
+# ------------------------------------------------------------------------------------------------ plan validation
+def _safe_val(k, v, depth=0):
+    if isinstance(v, bool) or isinstance(v, (int, float)):
+        return v if not isinstance(v, float) or math.isfinite(v) else 0
+    if isinstance(v, str):
+        if k in COLORISH:
+            return v if (HEX.match(v) or v in NAMED) else None
+        return v[:90]
+    if isinstance(v, list) and depth < 2:
+        return [_safe_val(k, x, depth + 1) for x in v[:14] if _safe_val(k, x, depth + 1) is not None]
+    return None
+
+
+def clean_props(props):
+    out = {}
+    for k, v in (props or {}).items() if isinstance(props, dict) else []:
+        if not isinstance(k, str) or not re.fullmatch(r"[a-z_][a-z0-9_]{0,24}", k):
+            continue
+        sv = _safe_val(k, v)
+        if sv is not None:
+            out[k] = sv
+    return out
+
+
+def pos(v, axis):
+    """Plan coordinates are fractions of the frame; 'ground' is the ground line; values over 2 are treated as pixels."""
+    if v == "ground":
+        return GROUND
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    full = W if axis == "x" else H
+    if abs(v) > 2:
+        return v
+    return v * full
+
+
+def validate_plan(plan):
+    ws = []
+    if not isinstance(plan, dict):
+        return {"cast": [], "beats": []}, ["plan was not an object"]
+    seen, cast = set(), []
+    for a in (plan.get("cast") or [])[:60]:
+        if not isinstance(a, dict) or not re.fullmatch(r"[A-Za-z0-9_]{1,24}", str(a.get("id", ""))) or a["id"] in seen:
+            continue
+        kind = a.get("kind")
+        if kind not in S.KINDS:
+            _warn(ws, f"cast '{a['id']}': unknown kind '{kind}', replaced by a question icon")
+            a = dict(a, kind="icon", props={"name": "question"})
+        seen.add(a["id"])
+        cast.append(a)
+    ids = {a["id"] for a in cast}
+    beats = []
+    for b in (plan.get("beats") or [])[:60]:
+        if not isinstance(b, dict):
+            continue
+        acts = []
+        for ac in (b.get("actions") or [])[:30]:
+            if not isinstance(ac, dict) or ac.get("do") not in VERBS:
+                continue
+            if ac["do"] in ("enter", "exit", "move", "set", "show", "hide", "count", "pulse") and ac.get("who") not in ids:
+                _warn(ws, f"beat {b.get('n')}: action '{ac['do']}' refers to unknown actor '{ac.get('who')}', skipped")
+                continue
+            acts.append(ac)
+        beats.append({**b, "actions": acts})
+    return {"cast": cast, "beats": beats, "world": plan.get("world") or {}}, ws
+
+
+# ------------------------------------------------------------------------------------------------ compiler
+VERBS = {"enter", "exit", "move", "set", "show", "hide", "chip", "count", "stamp", "flash", "pulse"}
+
+
+class Builder:
+    def __init__(self):
+        self.actors, self.order = {}, []
+
+    def add(self, aid, kind, props, attach=None, hidden=True):
+        a = {"id": aid, "kind": kind, "props": props, "keys": {}}
+        if attach:
+            a["attach"] = attach
+        if hidden:
+            a["keys"]["a"] = [[0.0, 0]]
+        self.actors[aid] = a
+        self.order.append(aid)
+        return a
+
+    def val(self, aid, prop, default=0):
+        a = self.actors[aid]
+        ks = a["keys"].get(prop)
+        if ks:
+            return ks[-1][1]
+        return a["props"].get(prop, default)
+
+    def _push(self, aid, prop, t, v, ease=None):
+        ks = self.actors[aid]["keys"].setdefault(prop, [])
+        if ks and t <= ks[-1][0]:
+            t = ks[-1][0] + 0.001
+        ks.append([round(t, 3), v] + ([ease] if ease else []))
+
+    def tween(self, aid, prop, t0, t1, v1, ease="inout"):
+        cur = self.val(aid, prop, 1.0 if prop in ("a", "s") else 0)
+        ks = self.actors[aid]["keys"].setdefault(prop, [])
+        if not ks or ks[-1][0] < t0 - 1e-6:
+            self._push(aid, prop, t0, cur)
+        self._push(aid, prop, max(t1, t0 + 0.02), v1, ease)
+
+    def step(self, aid, prop, t, v):
+        """Instant change at time t (numbers get a hold key just before, so they do not slide from an earlier key)."""
+        ks = self.actors[aid]["keys"].setdefault(prop, [])
+        if not ks:
+            self._push(aid, prop, 0.0, self.actors[aid]["props"].get(prop, v if not isinstance(v, (int, float)) else 0))
+        prev = ks[-1][1]
+        if isinstance(prev, (int, float)) and isinstance(v, (int, float)) and not isinstance(prev, bool) and ks[-1][0] < t - 0.003:
+            self._push(aid, prop, t - 0.002, prev)
+        self._push(aid, prop, t, v)
+
+
+def _dur(ac, default, lo=0.05, hi=4.0):
+    try:
+        return max(lo, min(hi, float(ac.get("dur", default))))
+    except (TypeError, ValueError):
+        return default
+
+
+def _ease(ac, default="inout"):
+    e = ac.get("ease")
+    return e if e in S.EASE else default
+
+
+def compile_chapter(plan, bts, prefix, b, hl, ws, last, no_text):
+    plan, w2 = validate_plan(plan)
+    ws.extend(w2)
+    ids = {a["id"]: prefix + a["id"] for a in plan["cast"]}
+    for a in plan["cast"]:
+        if no_text and a["kind"] in NO_TEXT_KINDS:
+            continue
+        props = clean_props(a.get("props"))
+        for k in ("x", "y"):
+            if a.get(k) is not None:
+                v = pos(a[k], k)
+                if v is not None:
+                    props[k] = v
+        for k in ("s", "rot", "z", "flip"):
+            if isinstance(a.get(k), (int, float)):
+                props[k] = a[k]
+        att = None
+        if isinstance(a.get("attach"), dict) and a["attach"].get("to") in ids:
+            att = {"to": ids[a["attach"]["to"]], "dx": float(a["attach"].get("dx", 0)), "dy": float(a["attach"].get("dy", -120))}
+        b.add(ids[a["id"]], a["kind"], props, att, hidden=not a.get("visible", False))
+    by_n = {int(bt.n): bt for bt in bts}
+    chip_i = 0
+    for pb in plan["beats"]:
+        try:
+            bt = by_n.get(int(pb.get("n")))
+        except (TypeError, ValueError):
+            bt = None
+        if bt is None:
+            continue
+        if isinstance(pb.get("hl"), list):
+            hl[bt.n] = [str(x) for x in pb["hl"]][:6]
+        for ac in pb["actions"]:
+            do = ac["do"]
+            who = ids.get(ac.get("who"))
+            if who is not None and who not in b.actors:
+                continue
+            t = tref(bt, ac.get("at"), bt.t0, ws) + float(ac.get("after", 0) or 0)
+            t = max(bt.t0 - 0.2, min(bt.t0 + bt.dur, t))
+            if do == "enter":
+                d, src = _dur(ac, 0.5), ac.get("from", "fade")
+                tx, ty = b.val(who, "x", W / 2), b.val(who, "y", GROUND)
+                if ac.get("x") is not None and pos(ac["x"], "x") is not None:
+                    tx = pos(ac["x"], "x")
+                if ac.get("y") is not None and pos(ac["y"], "y") is not None:
+                    ty = pos(ac["y"], "y")
+                b.step(who, "a", t, 0)
+                b._push(who, "a", t + min(0.2, d), 1.0)
+                if src in ("left", "right"):
+                    b.step(who, "x", t, -220 if src == "left" else W + 220)
+                    b.tween(who, "x", t, t + d, tx, _ease(ac, "out"))
+                    b.step(who, "y", t, ty)
+                elif src in ("top", "bottom"):
+                    b.step(who, "y", t, -200 if src == "top" else H + 200)
+                    b.tween(who, "y", t, t + d, ty, _ease(ac, "out"))
+                    b.step(who, "x", t, tx)
+                elif src == "pop":
+                    base = b.val(who, "s", 1.0)
+                    b.step(who, "s", t, base * 0.6)
+                    b.tween(who, "s", t, t + d, base, "back")
+                elif src == "rise":
+                    b.step(who, "y", t, ty + 26)
+                    b.tween(who, "y", t, t + d, ty, "out")
+                if ac.get("x") is not None and src not in ("left", "right"):
+                    b.step(who, "x", t, tx)
+            elif do == "exit":
+                d, dst = _dur(ac, 0.5), ac.get("to", "fade")
+                b._push(who, "a", t, b.val(who, "a", 1.0))
+                if dst in ("left", "right"):
+                    b.tween(who, "x", t, t + d, -240 if dst == "left" else W + 240, _ease(ac, "in"))
+                    b.tween(who, "a", t + d * 0.6, t + d, 0.0)
+                elif dst in ("down", "up"):
+                    b.tween(who, "y", t, t + d, b.val(who, "y", GROUND) + (90 if dst == "down" else -90), "in")
+                    b.tween(who, "a", t + d * 0.3, t + d, 0.0)
+                else:
+                    b.tween(who, "a", t, t + d, 0.0)
+            elif do == "move" and ac.get("along") == "hill" and ac.get("x") is not None:
+                d, x0, x1 = _dur(ac, 1.5), b.val(who, "x", 0), pos(ac["x"], "x")
+                ez = S.EASE[_ease(ac, "inout")]
+                n = max(2, int(d / 0.08))
+                for i in range(n + 1):
+                    x = x0 + (x1 - x0) * ez(i / n)
+                    tt = t + d * i / n
+                    b.tween(who, "x", tt - 0.001 if i else t, tt, x, "linear")
+                    b.tween(who, "y", tt - 0.001 if i else t, tt, S.hill_y(x), "linear")
+                    b.tween(who, "rot", tt - 0.001 if i else t, tt, math.degrees(math.atan2(S.hill_y(x + 6) - S.hill_y(x - 6), 12)), "linear")
+            elif do == "move":
+                d = _dur(ac, 0.8)
+                for k in ("x", "y"):
+                    if ac.get(k) is not None and pos(ac[k], k) is not None:
+                        b.tween(who, k, t, t + d, pos(ac[k], k), _ease(ac))
+                for k in ("s", "rot"):
+                    if isinstance(ac.get(k), (int, float)):
+                        b.tween(who, k, t, t + d, ac[k], _ease(ac))
+            elif do == "set":
+                prop = str(ac.get("prop", ""))
+                if not re.fullmatch(r"[a-z_][a-z0-9_]{0,24}", prop):
+                    continue
+                v = _safe_val(prop, ac.get("value"))
+                if v is None:
+                    continue
+                if prop in ("x", "y") and isinstance(v, (int, float)):
+                    v = pos(v, prop)
+                d = float(ac.get("dur", 0) or 0)
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and d > 0:
+                    b.tween(who, prop, t, t + min(4.0, d), v, _ease(ac))
+                else:
+                    b.step(who, prop, t, v)
+            elif do in ("show", "hide"):
+                d = _dur(ac, 0.25)
+                b._push(who, "a", t, b.val(who, "a", 0 if do == "show" else 1.0))
+                b.tween(who, "a", t, t + d, 1.0 if do == "show" else 0.0)
+            elif do == "count":
+                d = _dur(ac, 1.0, 0.1, 6.0)
+                try:
+                    v0, v1 = float(ac.get("from", 0)), float(ac.get("to", 0))
+                except (TypeError, ValueError):
+                    continue
+                b.step(who, "value", t, v0)
+                b.tween(who, "value", t, t + d, v1, _ease(ac, "out"))
+            elif do == "pulse":
+                d, k = _dur(ac, 0.5, 0.1, 2.0), max(0.7, min(1.5, float(ac.get("scale", 1.15) or 1.15)))
+                s0 = b.val(who, "s", 1.0)
+                b.tween(who, "s", t, t + d / 2, s0 * k, "out")
+                b.tween(who, "s", t + d / 2, t + d, s0, "inout")
+            elif do in ("chip", "stamp"):
+                if no_text:
+                    continue
+                chip_i += 1
+                aid = f"{prefix}{do}{bt.n}_{chip_i}"
+                props = clean_props({k: ac.get(k) for k in ("text", "color", "size", "tilt") if ac.get(k) is not None})
+                props["text"] = str(ac.get("text", ""))[:40].upper() if do == "chip" else str(ac.get("text", ""))[:24].upper()
+                att = None
+                if isinstance(ac.get("attach"), dict) and ac["attach"].get("to") in ids:
+                    att = {"to": ids[ac["attach"]["to"]], "dx": float(ac["attach"].get("dx", 0)), "dy": float(ac["attach"].get("dy", -150))}
+                else:
+                    props["x"] = pos(ac.get("x", 0.5), "x") or W / 2
+                    props["y"] = pos(ac.get("y", 0.27), "y") or H * 0.27
+                props["z"] = 6
+                b.add(aid, do, props, att)
+                until = tref(bt, ac.get("until"), bt.t0 + bt.dur, ws) if ac.get("until") is not None else bt.t0 + bt.dur
+                if do == "chip":
+                    b._push(aid, "a", t, 0)
+                    b._push(aid, "a", t + 0.12, 1.0)
+                    b._push(aid, "s", t, 0.7)
+                    b._push(aid, "s", t + 0.24, 1.0, "back")
+                else:
+                    b._push(aid, "a", t, 0)
+                    b._push(aid, "a", t + 0.02, 1.0)
+                    b._push(aid, "p", t, 0.0)
+                    b._push(aid, "p", t + 0.2, 1.0, "snap")
+                if until > t + 0.4 and ac.get("until") is not None or do == "chip":
+                    b._push(aid, "a", max(t + 0.3, until), 1.0)
+                    b._push(aid, "a", max(t + 0.3, until) + 0.22, 0.0)
+            elif do == "flash":
+                aid = f"{prefix}flash{bt.n}_{len(b.order)}"
+                b.add(aid, "flash", {"z": 30}, None)
+                st = max(0.05, min(0.8, float(ac.get("strength", 0.5) or 0.5)))
+                b._push(aid, "a", t, 0)
+                b._push(aid, "a", t + 0.05, st, "out")
+                b._push(aid, "a", t + 0.5, 0.0, "out")
+    # leave the stage clean at the end of a chapter
+    t_end = bts[-1].t0 + bts[-1].dur
+    if not last:
+        for aid in list(b.actors):
+            if aid.startswith(prefix) and b.val(aid, "a", 1.0) > 0:
+                b._push(aid, "a", t_end - 0.15, b.val(aid, "a", 1.0))
+                b._push(aid, "a", t_end + 0.25, 0.0)
+
+
+def compile_plans(chapters, beats_t, no_text=False):
+    """chapters: [(plan, [BeatT])]. Returns (stage spec, warnings)."""
+    b, ws, hl = Builder(), [], {}
+    for i, (plan, bts) in enumerate(chapters):
+        compile_chapter(plan, bts, f"c{i}_", b, hl, ws, i == len(chapters) - 1, no_text)
+    dur = beats_t[-1].t0 + beats_t[-1].dur
+    actors = []
+    for aid in b.order:
+        a = b.actors[aid]
+        a["keys"] = {k: v for k, v in a["keys"].items() if v}
+        actors.append(a)
+    caps = [] if no_text else make_captions(beats_t, hl)
+    return {"duration": round(dur, 3), "captions": caps, "actors": actors}, ws
+
+
+def beats_with_times(beats, durs):
+    out, t = [], 0.0
+    for bt, d in zip(beats, durs):
+        out.append(BeatT(bt["id"], bt["text"], t, d))
+        t += d
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ the AI
+def _doc():
+    from .director_doc import KIND_DOC, EXAMPLE
+    return KIND_DOC, EXAMPLE
+
+
+def system_prompt():
+    kd, ex = _doc()
+    return f"""You are the DIRECTOR of an animated explainer. You turn narration into ONE continuous scene on a persistent stage,
+like a calm motion-graphics short: a few well-drawn things stay on screen and change as the story moves. You do not make slides.
+
+CANVAS. Coordinates are fractions of the frame: x 0 (left) .. 1 (right); y 0 (top) .. 1 (bottom); y "ground" = the ground line (about 0.78).
+The top 18% is reserved for captions (the engine writes them from the narration): put nothing important above y 0.2. Chips and counters live at y 0.24-0.34.
+Standing things (people, buildings, vehicles on the ground) use y "ground". Floating things (icons, documents, counters) use a y fraction.
+
+OUTPUT. One JSON object, nothing else:
+{{"cast": [ {{"id": "short_id", "kind": "<kind>", "x": 0.5, "y": "ground", "s": 1.0, "z": 0, "flip": 1, "visible": false, "props": {{...}}, "attach": {{"to": "id", "dx": 0, "dy": -150}} }} ],
+ "beats": [ {{"n": <beat number>, "hl": ["WORDS","TO","HIGHLIGHT"], "actions": [ ... ]}} ]}}
+
+Declare every persistent thing in "cast" (hidden until an action shows it). Then give each beat a few actions, tied to the spoken words:
+  {{"do":"enter","who":id,"from":"left|right|top|bottom|fade|pop|rise","at":WHEN,"dur":0.5,"x":..,"y":..}}
+  {{"do":"exit","who":id,"to":"left|right|down|up|fade","at":WHEN,"dur":0.5}}
+  {{"do":"move","who":id,"x":..,"y":..,"s":..,"rot":..,"at":WHEN,"dur":0.8,"ease":"inout|out|in|linear|back"}}
+  {{"do":"set","who":id,"prop":"<prop>","value":<number|text>,"at":WHEN,"dur":0.6}}        (tweens numbers when dur>0; colors/text change instantly)
+  {{"do":"show"|"hide","who":id,"at":WHEN}}
+  {{"do":"count","who":id,"from":0,"to":100000000,"at":WHEN,"dur":1.4}}                   (for counter / number actors)
+  {{"do":"pulse","who":id,"at":WHEN,"scale":1.15}}
+  {{"do":"chip","text":"SHORT LABEL","color":"blue|red|gold|green|gray|cream|teal|purple|orange","x":0.5,"y":0.27,"at":WHEN,"until":WHEN}}   (or "attach":{{"to":id,"dy":-150}} to follow an actor)
+  {{"do":"stamp","text":"TOP SECRET","color":"red","x":..,"y":..,"at":WHEN}}
+  {{"do":"flash","strength":0.5,"at":WHEN}}
+WHEN is "start", "end", a number of seconds into the beat, or a WORD that is spoken in that beat (the action starts when the word is said; use {{"word":"seven","nth":2}} for a repeated word). Add "after":0.3 to delay.
+
+HOW TO DIRECT (this is what makes it look good):
+- ONE world. Keep the main subject on stage across beats and let things change around it. Do not replace everything every beat.
+- Motion must mean something: arrivals, departures, a counter running up, a stamp landing, a line drawing, something breaking. No decorative bobbing.
+- Time actions to the exact word they illustrate. One clear visual idea per phrase; 1-4 actions per beat. Leave quiet beats quiet.
+- Use specific, concrete things from the story (the real car, the right building, the right object) and chips for names, places, dates and numbers.
+- Max ~14 cast members per chapter. Chips: 1-3 words, ALL CAPS meaning. At most one or two chips on screen at once.
+- Scene changes: exit the old things (fade or slide) and enter the new ones at the transition word. Keep ground items on y "ground".
+- Never invent kinds or props. Use only the kinds below.
+
+KINDS (anchor: ground = origin at the ground line; float = origin at the centre):
+{kd}
+
+EXAMPLE (first beats of a story about a car company that kept dying):
+{ex}
+"""
+
+
+class LLMDirector:
+    """Uses the same provider setup as the scene planner (ANTHROPIC_API_KEY, or OPENAI_API_KEY + OPENAI_BASE_URL)."""
+
+    def __init__(self, model=None, chunk=14):
+        from .planner import LLMPlanner
+        self.p = LLMPlanner(model=model)
+        self.chunk = chunk
+        self.model = self.p.model
+
+    def plan(self, beats_t, visuals=""):
+        chapters = []
+        for i in range(0, len(beats_t), self.chunk):
+            part = beats_t[i:i + self.chunk]
+            payload = {"visual_script": visuals[:8000], "beats": [{"n": bt.n, "seconds": round(bt.dur, 1), "text": bt.text} for bt in part]}
+            plan = None
+            for attempt in range(2):
+                try:
+                    raw = self.p._complete(system_prompt(), json.dumps(payload))
+                    plan = extract_json(raw)
+                    if plan:
+                        break
+                except Exception as e:  # noqa
+                    print(f"  director attempt {attempt + 1} failed: {e}")
+            if not plan:
+                print("  director fell back to the basic director for this chapter")
+                plan = HeuristicDirector().plan_chapter(part)
+            chapters.append((plan, part))
+        return chapters
+
+
+def extract_json(raw):
+    raw = re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=re.M).strip()
+    i, j = raw.find("{"), raw.rfind("}")
+    if i < 0 or j <= i:
+        return None
+    try:
+        d = json.loads(raw[i:j + 1])
+    except json.JSONDecodeError:
+        return None
+    return d if isinstance(d, dict) and isinstance(d.get("beats"), list) else None
+
+
+ICON_WORDS = [(("money", "cash", "dollar", "price", "cost", "paid", "fine", "$"), "dollar"), (("bank", "loan", "debt"), "bank"), (("phone", "call"), "phone"),
+              (("secret", "hidden", "private", "lock"), "lock"), (("danger", "risk", "warning", "crisis", "crash"), "warning"), (("idea", "invent", "discover"), "bulb"),
+              (("world", "global", "country", "countries"), "globe"), (("watch", "see", "spy", "noticed"), "eye"), (("time", "year", "years", "history"), "clock"),
+              (("grow", "rise", "increase", "profit", "boom"), "up"), (("fall", "drop", "decline", "loss", "lost"), "down"), (("fire", "burn"), "fire"),
+              (("code", "software", "app", "program"), "code"), (("data", "database", "server"), "database"), (("win", "won", "best", "top"), "star")]
+
+
+class HeuristicDirector:
+    """No-key fallback: one icon and one chip per beat. Works, but it is basic. The AI director is the real thing."""
+
+    def plan_chapter(self, bts):
+        cast, beats = [], []
+        for bt in bts:
+            low = " " + bt.text.lower() + " "
+            icon = next((ic for keys, ic in ICON_WORDS if any(k in low for k in keys)), "star")
+            cid = f"i{bt.n}"
+            cast.append({"id": cid, "kind": "icon", "x": 0.5, "y": 0.52, "s": 1.9, "props": {"name": icon, "color": "blue"}})
+            nums = re.findall(r"[$]?\d[\d,\.]*[%]?", bt.text)
+            words = [w for w in re.findall(r"[A-Za-z']+", bt.text) if len(w) > 5]
+            acts = [{"do": "enter", "who": cid, "from": "pop", "at": "start", "dur": 0.5}]
+            label = nums[0] if nums else (words[0] if words else "")
+            if label:
+                acts.append({"do": "chip", "text": label.upper(), "color": "orange", "x": 0.5, "y": 0.3, "at": 0.6})
+            acts.append({"do": "exit", "who": cid, "to": "fade", "at": max(0.5, bt.dur - 0.4), "dur": 0.3})
+            beats.append({"n": bt.n, "actions": acts})
+        return {"cast": cast, "beats": beats}
+
+    def plan(self, beats_t, visuals=""):
+        return [(self.plan_chapter(beats_t), beats_t)]

@@ -80,3 +80,25 @@ so tweaking costs no extra TTS credits.
 - Scenes are composed from the prop library, so variety is bounded by it. Grow the library over time.
 - Rendering is CPU-bound (about real time per core); use `--workers N`.
 - The resvg renderer is slower than cairosvg (about 0.2 s per frame); use `--workers 4` or more.
+
+## Character kit
+
+Character props (businessperson, developer, customer, doctor, nurse, kid, crowd) are used like any prop and accept an
+optional `"mood"`: neutral | happy | worried | shocked, e.g. `{"prop": "doctor", "label": "", "motion": "none", "mood": "worried"}`.
+Hero poses added: run, point, think, celebrate (alongside down, up, fwd, shrug, left_up, right_up).
+`python run.py --catalog --out OUT` writes prop_catalog.png and character_catalog.png (every character x every mood, plus all hero poses).
+
+## Hiding text
+
+* Whole video: untick "Show captions and on-screen words" on the page, or run `python run.py ... --no-text`. `captions.srt` is still written.
+* One scene: put `"text": "none"` in its spec. The AI planner sets this when the visual script says things like "no text", "no captions", "textless" or "clean shot" for that part. The offline planner does the same for a beat's visual notes and cues.
+* Whole video from the visual script: a line that says only `NO CAPTIONS` (or `Captions: off`).
+* A hidden scene shows no captions, headline, prop labels, callout or chart labels and numbers.
+
+## Stage style (beta): the AI director
+
+`python run.py script.txt --style stage --tts fish --planner llm` renders one continuous story scene instead of slides.
+The AI writes a plan in a small action language (cast + timed actions tied to spoken words); `engine/director.py` validates it,
+compiles it with word timings into a keyframed scene, and `engine/stage.py` renders it (library: `stage_lib.py`, `stage_lib2.py`,
+catalog sheets via `python run_stage.py catalog --out OUT`). Without an API key it falls back to a basic director.
+Try the hand-written Aston Martin plan: `python run_director.py demo --out OUT --workers 4`.
