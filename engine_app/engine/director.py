@@ -514,6 +514,8 @@ class LLMDirector:
                         break
                 except Exception as e:  # noqa
                     print(f"  director attempt {attempt + 1} failed: {e}")
+                    if type(e).__name__ == "GatewayBlocked":
+                        break
             if not plan:
                 print("  director fell back to the basic director for this chapter")
                 plan = HeuristicDirector().plan_chapter(part)

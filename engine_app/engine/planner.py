@@ -196,6 +196,10 @@ def extract_specs(raw, n):
 
 
 # ------------------------------------------------------------------ LLM planner
+class GatewayBlocked(RuntimeError):
+    """The AI gateway answered with a web page (bot protection) instead of an API reply. Retrying will not help."""
+
+
 class LLMPlanner:
     """Designs scenes with an LLM. Two protocols are supported:
       anthropic (default)  ANTHROPIC_API_KEY, optional ANTHROPIC_BASE_URL, PLANNER_MODEL (default claude-sonnet-5-5)
@@ -225,16 +229,26 @@ class LLMPlanner:
     def _complete(self, system, user):
         if self.provider == "openai":
             import requests
-            r = requests.post(self.base + "/chat/completions", timeout=240,
-                              headers={"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"},
-                              json={"model": self.model, "max_tokens": 6000, "stream": False,
-                                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
+            body_in = {"model": self.model, "max_tokens": int(os.environ.get("PLANNER_MAX_TOKENS", "16000")), "stream": False,
+                       "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+            hdrs = {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"}
+            if "openrouter.ai" in self.base:
+                # Many OpenRouter models always "think" first and the thinking counts against max_tokens, which can leave an empty answer.
+                body_in["reasoning"] = {"effort": os.environ.get("PLANNER_REASONING", "low")}
+                hdrs["X-Title"] = "Explainer Engine"
+            r = requests.post(self.base + "/chat/completions", timeout=240, headers=hdrs, json=body_in)
             ct, body = r.headers.get("content-type", "no content-type"), (r.text or "")
             if r.status_code != 200:
                 raise RuntimeError(f"HTTP {r.status_code} ({ct}): {body[:300]!r}")
             try:
                 data = r.json()
             except ValueError:
+                low = body[:3000].lower()
+                if low.lstrip().startswith(("<!doctype html", "<html")) or "aliyun_waf" in low or "captcha" in low:
+                    raise GatewayBlocked(
+                        f"{self.base} answered with a web page (bot protection) instead of an API reply, so it is blocking this server "
+                        f"(HTTP {r.status_code}). This is not a prompt problem and retrying will not help. Use a different provider: set "
+                        f"ANTHROPIC_API_KEY, or OPENAI_API_KEY with another OPENAI_BASE_URL, on the worker.")
                 if body.lstrip().startswith("data:"):          # some gateways stream even when asked not to
                     out = []
                     for ln_ in body.splitlines():
