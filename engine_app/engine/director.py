@@ -502,6 +502,7 @@ class LLMDirector:
 
     def plan(self, beats_t, visuals=""):
         chapters = []
+        print("  AI director using:", self.p.describe(), flush=True)
         for i in range(0, len(beats_t), self.chunk):
             part = beats_t[i:i + self.chunk]
             payload = {"visual_script": visuals[:8000], "beats": [{"n": bt.n, "seconds": round(bt.dur, 1), "text": bt.text} for bt in part]}

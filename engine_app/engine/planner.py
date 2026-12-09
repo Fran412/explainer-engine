@@ -196,6 +196,17 @@ def extract_specs(raw, n):
 
 
 # ------------------------------------------------------------------ LLM planner
+def _clean_key(k):
+    k = (k or "").strip().strip("\"'").strip()
+    if k.lower().startswith("bearer "):
+        k = k[7:].strip()
+    return k
+
+
+def _mask(k):
+    return f"starts '{k[:6]}', {len(k)} characters" if k else "EMPTY"
+
+
 class GatewayBlocked(RuntimeError):
     """The AI gateway answered with a web page (bot protection) instead of an API reply. Retrying will not help."""
 
@@ -214,7 +225,7 @@ class LLMPlanner:
         self.chunk = chunk
         self.fallback = HeuristicPlanner()
         if prov == "openai":
-            self.key = api_key or os.environ.get("OPENAI_API_KEY")
+            self.key = _clean_key(api_key or os.environ.get("OPENAI_API_KEY"))
             self.base = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
             self.model = model or os.environ.get("PLANNER_MODEL", "gpt-6.2-sol")
             self.client = None
@@ -225,6 +236,11 @@ class LLMPlanner:
                 kw["base_url"] = os.environ["ANTHROPIC_BASE_URL"]
             self.client = anthropic.Anthropic(**kw)
             self.model = model or os.environ.get("PLANNER_MODEL", "claude-sonnet-5-5")
+
+    def describe(self):
+        if self.provider == "openai":
+            return f"OpenAI-style gateway {self.base}, model {self.model}, key {_mask(self.key)}"
+        return f"Anthropic API, model {self.model}"
 
     def _complete(self, system, user):
         if self.provider == "openai":
@@ -238,6 +254,10 @@ class LLMPlanner:
                 hdrs["X-Title"] = "Explainer Engine"
             r = requests.post(self.base + "/chat/completions", timeout=240, headers=hdrs, json=body_in)
             ct, body = r.headers.get("content-type", "no content-type"), (r.text or "")
+            if r.status_code == 401:
+                raise RuntimeError(f"HTTP 401: the gateway rejected the key. The worker sent a key that {_mask(self.key)} to {self.base}. "
+                                   f"Check OPENAI_API_KEY (and OPENAI_BASE_URL) on Render, and that the service restarted after you changed them. "
+                                   f"Gateway said: {body[:160]!r}")
             if r.status_code != 200:
                 raise RuntimeError(f"HTTP {r.status_code} ({ct}): {body[:300]!r}")
             try:
