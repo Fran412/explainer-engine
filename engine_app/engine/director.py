@@ -55,6 +55,7 @@ def estimate_words(text, t0, dur, tail=0.4):
 class BeatT:
     def __init__(self, n, text, t0, dur, words=None):
         self.n, self.text, self.t0, self.dur = n, text, t0, dur
+        self.no_text = False
         self.words = words if words is not None else estimate_words(text, t0, dur)
 
 
@@ -87,6 +88,8 @@ def tref(bt, ref, default, ws=None):
 def make_captions(beats, hl_by_beat, maxc=19, maxw=3):
     caps = []
     for bt in beats:
+        if bt.no_text:
+            continue
         hl = {_norm(h) for h in hl_by_beat.get(bt.n, [])}
         chunks, cur = [], []
         for w in bt.words:
@@ -269,6 +272,8 @@ def compile_chapter(plan, bts, prefix, b, hl, ws, last, no_text):
             bt = None
         if bt is None:
             continue
+        if str(pb.get("text", "")).strip().lower() in ("none", "off", "hide"):
+            bt.no_text = True
         if isinstance(pb.get("hl"), list):
             hl[bt.n] = [str(x) for x in pb["hl"]][:6]
         for ac in pb["actions"]:
@@ -365,7 +370,7 @@ def compile_chapter(plan, bts, prefix, b, hl, ws, last, no_text):
                 b.tween(who, "s", t, t + d / 2, s0 * k, "out")
                 b.tween(who, "s", t + d / 2, t + d, s0, "inout")
             elif do in ("chip", "stamp"):
-                if no_text:
+                if no_text or bt.no_text:
                     continue
                 chip_i += 1
                 aid = f"{prefix}{do}{bt.n}_{chip_i}"
@@ -427,8 +432,11 @@ def compile_plans(chapters, beats_t, no_text=False):
 
 def beats_with_times(beats, durs):
     out, t = [], 0.0
+    from .planner import wants_no_text
     for bt, d in zip(beats, durs):
-        out.append(BeatT(bt["id"], bt["text"], t, d))
+        b = BeatT(bt["id"], bt["text"], t, d)
+        b.no_text = wants_no_text(bt)
+        out.append(b)
         t += d
     return out
 
@@ -473,6 +481,7 @@ HOW TO DIRECT (this is what makes it look good):
 - Max ~14 cast members per chapter. Chips: 1-3 words, ALL CAPS meaning. At most one or two chips on screen at once.
 - Scene changes: exit the old things (fade or slide) and enter the new ones at the transition word. Keep ground items on y "ground".
 - Never invent kinds or props. Use only the kinds below.
+- If the visual script asks for no text, no words or no captions for a part, set "text": "none" on that beat (the engine then shows no captions or chips for it). Otherwise omit it.
 
 KINDS (anchor: ground = origin at the ground line; float = origin at the centre):
 {kd}

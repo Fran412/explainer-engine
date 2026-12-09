@@ -141,7 +141,7 @@ def _validate_one(spec, text=""):
 
 NOTEXT_RE = re.compile(r"\b(?:no|without|hide|hidden|zero)\s+(?:any\s+)?(?:on[- ]screen\s+)?(?:captions?|text|words|subtitles|titles|headlines?)\b"
                        r"|\b(?:text|caption|subtitle)[- ]?(?:less|free)\b|\bclean (?:shot|visual|frame)\b", re.I)
-NOTEXT_ALL_RE = re.compile(r"(?im)^\s*(?:no\s+(?:on[- ]screen\s+)?(?:captions?|text|words|subtitles)(?:\s+(?:anywhere|at all|on screen))?"
+NOTEXT_ALL_RE = re.compile(r"(?im)^\s*(?:no\s+(?:on[- ]screen\s+)?(?:captions?|text|words|subtitles)\s+(?:anywhere|everywhere|at all|in the (?:whole|entire) video|in any scene)"
                            r"|(?:captions?|text|words|subtitles)\s*[:=]\s*(?:off|none|no))\s*[.!]?\s*$")
 
 
@@ -227,10 +227,30 @@ class LLMPlanner:
             import requests
             r = requests.post(self.base + "/chat/completions", timeout=240,
                               headers={"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"},
-                              json={"model": self.model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
+                              json={"model": self.model, "max_tokens": 6000, "stream": False,
+                                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
+            ct, body = r.headers.get("content-type", "no content-type"), (r.text or "")
             if r.status_code != 200:
-                raise RuntimeError(f"HTTP {r.status_code}: {r.text[:300]}")
-            return r.json()["choices"][0]["message"]["content"]
+                raise RuntimeError(f"HTTP {r.status_code} ({ct}): {body[:300]!r}")
+            try:
+                data = r.json()
+            except ValueError:
+                if body.lstrip().startswith("data:"):          # some gateways stream even when asked not to
+                    out = []
+                    for ln_ in body.splitlines():
+                        if ln_.startswith("data:") and "[DONE]" not in ln_:
+                            try:
+                                d = json.loads(ln_[5:])
+                                out.append(((d.get("choices") or [{}])[0].get("delta") or {}).get("content") or "")
+                            except ValueError:
+                                pass
+                    if "".join(out).strip():
+                        return "".join(out)
+                raise RuntimeError(f"the reply was not JSON (HTTP {r.status_code}, {ct}, {len(body)} bytes). It began: {body[:300]!r}. "
+                                   f"Check PLANNER_MODEL ({self.model}) and OPENAI_BASE_URL ({self.base}).")
+            if not data.get("choices"):
+                raise RuntimeError(f"no 'choices' in the reply: {str(data)[:300]}")
+            return data["choices"][0]["message"]["content"] or ""
         r = self.client.messages.create(model=self.model, max_tokens=6000, system=system, messages=[{"role": "user", "content": user}])
         return "".join(c.text for c in r.content if getattr(c, "type", "") == "text")
 

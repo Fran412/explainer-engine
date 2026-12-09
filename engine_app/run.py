@@ -142,6 +142,9 @@ def main():
                 durs.append(max(2.5, len(b["text"].split()) / 2.7 + 0.5))
     # 3) render + assemble
     no_text = a.no_text or P.visuals_ask_no_text_everywhere(visuals)
+    if no_text:
+        why = "the page option is off" if a.no_text else "the visual script has a line asking for no captions anywhere"
+        print(f"NOTE: captions and on-screen words are OFF for the whole video ({why}).", flush=True)
     if a.style == "stage":
         from engine import director as Dr, stage as St
         bts = Dr.beats_with_times(beats, durs)

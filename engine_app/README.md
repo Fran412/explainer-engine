@@ -92,7 +92,7 @@ Hero poses added: run, point, think, celebrate (alongside down, up, fwd, shrug, 
 
 * Whole video: untick "Show captions and on-screen words" on the page, or run `python run.py ... --no-text`. `captions.srt` is still written.
 * One scene: put `"text": "none"` in its spec. The AI planner sets this when the visual script says things like "no text", "no captions", "textless" or "clean shot" for that part. The offline planner does the same for a beat's visual notes and cues.
-* Whole video from the visual script: a line that says only `NO CAPTIONS` (or `Captions: off`).
+* Whole video from the visual script: a line that says `NO CAPTIONS ANYWHERE` (or `Captions: off`).
 * A hidden scene shows no captions, headline, prop labels, callout or chart labels and numbers.
 
 ## Stage style (beta): the AI director
