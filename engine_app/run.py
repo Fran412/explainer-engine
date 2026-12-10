@@ -80,6 +80,7 @@ def main():
     ap.add_argument("--calm", action="store_true", help="turn OFF high-energy mode (caption chunks, camera moves, 2 s shots)")
     ap.add_argument("--max-shot", type=float, default=2.3, help="longest a shot may stay on one camera angle (seconds)")
     ap.add_argument("--style", choices=["classic", "stage"], default="classic", help="stage = one continuous story scene directed by the AI (beta)")
+    ap.add_argument("--plan", help="stage style: use this pasted plan (JSON from a chat AI) instead of calling the AI director")
     ap.add_argument("--no-text", action="store_true", help="hide ALL captions and on-screen words in the video (captions.srt is still written)")
     ap.add_argument("--qa", help="measure how much a video moves (per-second motion report) and exit")
     ap.add_argument("--catalog", action="store_true")
@@ -149,8 +150,12 @@ def main():
         from engine import director as Dr, stage as St
         bts = Dr.beats_with_times(beats, durs)
         mode = a.planner or ("llm" if (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("OPENAI_API_KEY")) else "basic")
-        print(f"Directing the scene ({'AI' if mode == 'llm' else 'basic'})...", flush=True)
-        chapters = (Dr.LLMDirector().plan(bts, visuals) if mode == "llm" else Dr.HeuristicDirector().plan(bts, visuals))
+        print(f"Directing the scene ({'your pasted plan' if a.plan else ('AI' if mode == 'llm' else 'basic')})...", flush=True)
+        if a.plan:
+            chapters = Dr.chapters_from_plans(Dr.plans_from_text(open(a.plan, encoding="utf-8").read()), bts)
+            print(f"Using the pasted plan ({len(chapters)} part(s)).", flush=True)
+        else:
+            chapters = (Dr.LLMDirector().plan(bts, visuals) if mode == "llm" else Dr.HeuristicDirector().plan(bts, visuals))
         json.dump([c[0] for c in chapters], open(os.path.join(a.out, "plan.json"), "w"), indent=1)
         spec, warns = Dr.compile_plans(chapters, bts, no_text=no_text)
         for w in warns[:25]:
