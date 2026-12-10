@@ -23,7 +23,7 @@ NAMED = set(S.C) | {"silver", "navy", "slate", "brown", "money", "paper", "yello
 
 
 def _warn(ws, msg):
-    if len(ws) < 60:
+    if len(ws) < 60 and msg not in ws:
         ws.append(msg)
 
 
@@ -79,16 +79,29 @@ def tref(bt, ref, default, ws=None):
     hits = [w for w in bt.words if w["norm"] == key] or [w for w in bt.words if key and w["norm"].startswith(key)]
     if len(hits) >= nth >= 1:
         return hits[nth - 1]["a"]
+    # close forms of a spoken word (corrects/correct, approves/approve, 'checklists'/'checklist') and near spellings
+    if key and bt.words:
+        import difflib
+        stem = lambda s: re.sub(r"(ing|ed|es|s)$", "", s) if len(s) > 4 else s
+        best, score = None, 0.0
+        for w in bt.words:
+            if len(w["norm"]) < 3:
+                continue
+            r = difflib.SequenceMatcher(None, stem(key), stem(w["norm"])).ratio()
+            if r > score:
+                best, score = w, r
+        if best is not None and score >= 0.78:
+            return best["a"]
     if ws is not None:
-        _warn(ws, f"beat {bt.n}: time reference '{ref}' not found in the narration; used the default")
+        _warn(ws, f"beat {bt.n}: '{ref}' is not spoken in this scene, so that action starts at the scene start")
     return default
 
 
 # ------------------------------------------------------------------------------------------------ captions
-def make_captions(beats, hl_by_beat, maxc=19, maxw=3):
+def make_captions(beats, hl_by_beat, maxc=19, maxw=3, force=False):
     caps = []
     for bt in beats:
-        if bt.no_text:
+        if bt.no_text and not force:
             continue
         hl = {_norm(h) for h in hl_by_beat.get(bt.n, [])}
         chunks, cur = [], []
@@ -183,7 +196,81 @@ def validate_plan(plan):
 
 
 # ------------------------------------------------------------------------------------------------ compiler
-VERBS = {"enter", "exit", "move", "set", "show", "hide", "chip", "count", "stamp", "flash", "pulse"}
+VERBS = {"enter", "exit", "move", "set", "show", "hide", "chip", "count", "stamp", "flash", "pulse", "clear"}
+# ------------------------------------------------------------------------------------------------ layout manager
+GROUND_KINDS = {"person", "crowd", "building", "workshop", "lamp", "car", "car_coupe", "car_vintage", "f1", "truck", "bus", "van", "ship", "laptop",
+                "server", "tv", "table", "docstack", "signboard"}
+EXEMPT_KINDS = {"halo", "hill", "skyline", "road", "water", "cloud", "tree", "ecg", "sparkle", "burst", "ripple", "flash", "chip", "stamp", "text", "title",
+                "cursor", "deaths", "badge", "kbd", "arrow", "flow", "xmark", "clapper", "number", "loader"}
+UI_CHILDREN = {"input", "button", "toggle", "dropdown", "code", "terminal", "filetree", "table", "chat", "toast", "node", "tile", "tabs", "pricing", "chart",
+               "counter", "bar", "gauge", "icon", "panel", "document", "money", "phone", "timeline"}
+CONTAINERS = {"window", "browser", "panel"}
+BUILDING_SIZES = {"office": (130, 250), "tower": (96, 340), "bank": (280, 170), "shop": (230, 150), "house": (200, 140), "factory": (300, 200),
+                  "hospital": (260, 220), "warehouse": (300, 150), "school": (270, 160)}
+FIXED_SIZES = {"person": (60, 140), "workshop": (340, 200), "lamp": (30, 170), "car": (310, 110), "car_coupe": (310, 110), "car_vintage": (250, 115),
+               "f1": (290, 80), "truck": (230, 115), "bus": (265, 96), "van": (200, 95), "ship": (300, 100), "laptop": (170, 100), "tv": (152, 100),
+               "table": (220, 80), "docstack": (90, 50), "signboard": (160, 110), "plane": (270, 70), "rocket": (90, 190), "document": (84, 110),
+               "phone": (60, 112), "node": (200, 64), "button": (130, 40), "toggle": (110, 26), "toast": (260, 52), "pricing": (190, 250), "tabs": (260, 40),
+               "chart": (300, 170), "gauge": (190, 110)}
+
+
+def _size(kind, p):
+    t = p.get("type")
+    if kind == "building":
+        return BUILDING_SIZES.get(t or "office", (200, 160))
+    if kind == "crowd":
+        return max(1, int(p.get("n", 5) or 5)) * 60, 140
+    if kind == "server":
+        return 92, int(p.get("n", 4) or 4) * 26 + 8
+    if kind == "money":
+        return {"bill": (96, 52), "coin": (56, 56), "coinstack": (60, 90), "bag": (70, 70), "safe": (100, 100), "card": (104, 64)}.get(t or "bill", (80, 60))
+    if kind == "icon":
+        return 2 * float(p.get("r", 34) or 34), 2 * float(p.get("r", 34) or 34)
+    if kind == "tile":
+        return 2 * float(p.get("r", 40) or 40), 2 * float(p.get("r", 40) or 40) + 30
+    if kind == "counter":
+        return 11 * 0.62 * float(p.get("size", 52) or 52), 1.3 * float(p.get("size", 52) or 52)
+    if kind in ("window", "browser", "panel"):
+        dw, dh = {"window": (560, 340), "browser": (600, 360), "panel": (260, 160)}[kind]
+        return float(p.get("w", dw) or dw), float(p.get("h", dh) or dh)
+    if kind in ("input", "dropdown"):
+        return float(p.get("w", 340 if kind == "input" else 240) or 300), 60 + (len(p.get("options") or [1, 2, 3]) * 34 if kind == "dropdown" and p.get("open") else 0)
+    if kind == "bar":
+        return float(p.get("w", 280) or 280), 40
+    if kind == "timeline":
+        return float(p.get("w", 760) or 760), 60
+    if kind in ("code", "terminal"):
+        return float(p.get("w", 420) or 420), len(p.get("lines") or [1, 2]) * 24 + 52
+    if kind == "filetree":
+        return float(p.get("w", 220) or 220), len(p.get("items") or [1, 2, 3, 4]) * 28 + 24
+    if kind == "table":
+        return float(p.get("w", 440) or 440), len(p.get("rows") or [1, 2, 3]) * 34 + 40
+    if kind == "chat":
+        return float(p.get("w", 360) or 360), len(p.get("messages") or [1, 2]) * 52 + 20
+    return FIXED_SIZES.get(kind, (120, 120))
+
+
+def _box(kind, props, x, y, s):
+    w, h = _size(kind, props)
+    w, h = w * s, h * s
+    if kind in GROUND_KINDS:
+        return (x - w / 2, y - h, x + w / 2, y)
+    return (x - w / 2, y - h / 2, x + w / 2, y + h / 2)
+
+
+def _inter(a, b):
+    ix, iy = max(0, min(a[2], b[2]) - max(a[0], b[0])), max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    return ix * iy
+
+
+def _area(a):
+    return max(1.0, (a[2] - a[0]) * (a[3] - a[1]))
+
+
+def _inside(a, b, pad=10):
+    return a[0] >= b[0] - pad and a[1] >= b[1] - pad and a[2] <= b[2] + pad and a[3] <= b[3] + pad
+
+
 
 
 class Builder:
@@ -265,6 +352,7 @@ def compile_chapter(plan, bts, prefix, b, hl, ws, last, no_text):
         b.add(ids[a["id"]], a["kind"], props, att, hidden=not a.get("visible", False))
     by_n = {int(bt.n): bt for bt in bts}
     chip_i = 0
+    queue = []
     for pb in plan["beats"]:
         try:
             bt = by_n.get(int(pb.get("n")))
@@ -277,12 +365,50 @@ def compile_chapter(plan, bts, prefix, b, hl, ws, last, no_text):
         if isinstance(pb.get("hl"), list):
             hl[bt.n] = [str(x) for x in pb["hl"]][:6]
         for ac in pb["actions"]:
+            who_ = ids.get(ac.get("who"))
+            if who_ is not None and who_ not in b.actors:
+                continue
+            tq = tref(bt, ac.get("at"), bt.t0, ws) + float(ac.get("after", 0) or 0)
+            queue.append((max(bt.t0 - 0.2, min(bt.t0 + bt.dur, tq)), len(queue), bt, ac))
+    vis, keep = {}, {ids[a["id"]] for a in plan["cast"] if a.get("keep") and a["id"] in ids}
+    nice = lambda aid: aid.split("_", 1)[-1]
+
+    def retire(aid, t, why):
+        if aid not in vis:
+            return
+        vis.pop(aid, None)
+        b._push(aid, "a", t, b.val(aid, "a", 1.0))
+        b.tween(aid, "a", t, t + 0.3, 0.0)
+        _warn(ws, f"auto-cleared '{nice(aid)}' ({why})")
+
+    def place(aid, t, x, y, s):
+        """Register an actor as visible at (x,y); fade out whatever it would sit on top of, and keep at most 5 things on screen."""
+        a = b.actors[aid]
+        if a["kind"] in EXEMPT_KINDS or a.get("attach"):
+            return
+        me = _box(a["kind"], a["props"], x, y, s)
+        for oid in list(vis):
+            if oid == aid or oid in keep:
+                continue
+            o = b.actors[oid]
+            ob = _box(o["kind"], o["props"], b.val(oid, "x", W / 2), b.val(oid, "y", GROUND), b.val(oid, "s", 1.0))
+            if _inter(me, ob) / min(_area(me), _area(ob)) < 0.3:
+                continue
+            if o["kind"] in CONTAINERS and a["kind"] in UI_CHILDREN and _inside(me, ob):
+                continue
+            retire(oid, t, f"'{nice(aid)}' appeared in the same place")
+        vis[aid] = t
+        extra = [v for v in vis if v not in keep and v != aid]
+        while len(vis) > 5 and extra:
+            oldest = min(extra, key=lambda k: vis[k])
+            extra.remove(oldest)
+            retire(oldest, t, "too many things on screen at once")
+
+    for t, _qi, bt, ac in sorted(queue, key=lambda q: (q[0], q[1])):
             do = ac["do"]
             who = ids.get(ac.get("who"))
             if who is not None and who not in b.actors:
                 continue
-            t = tref(bt, ac.get("at"), bt.t0, ws) + float(ac.get("after", 0) or 0)
-            t = max(bt.t0 - 0.2, min(bt.t0 + bt.dur, t))
             if do == "enter":
                 d, src = _dur(ac, 0.5), ac.get("from", "fade")
                 tx, ty = b.val(who, "x", W / 2), b.val(who, "y", GROUND)
@@ -290,6 +416,7 @@ def compile_chapter(plan, bts, prefix, b, hl, ws, last, no_text):
                     tx = pos(ac["x"], "x")
                 if ac.get("y") is not None and pos(ac["y"], "y") is not None:
                     ty = pos(ac["y"], "y")
+                place(who, t, tx, ty, b.val(who, "s", 1.0))
                 b.step(who, "a", t, 0)
                 b._push(who, "a", t + min(0.2, d), 1.0)
                 if src in ("left", "right"):
@@ -311,6 +438,7 @@ def compile_chapter(plan, bts, prefix, b, hl, ws, last, no_text):
                     b.step(who, "x", t, tx)
             elif do == "exit":
                 d, dst = _dur(ac, 0.5), ac.get("to", "fade")
+                vis.pop(who, None)
                 b._push(who, "a", t, b.val(who, "a", 1.0))
                 if dst in ("left", "right"):
                     b.tween(who, "x", t, t + d, -240 if dst == "left" else W + 240, _ease(ac, "in"))
@@ -332,6 +460,10 @@ def compile_chapter(plan, bts, prefix, b, hl, ws, last, no_text):
                     b.tween(who, "rot", tt - 0.001 if i else t, tt, math.degrees(math.atan2(S.hill_y(x + 6) - S.hill_y(x - 6), 12)), "linear")
             elif do == "move":
                 d = _dur(ac, 0.8)
+                nx = pos(ac["x"], "x") if ac.get("x") is not None and pos(ac["x"], "x") is not None else b.val(who, "x", W / 2)
+                ny = pos(ac["y"], "y") if ac.get("y") is not None and pos(ac["y"], "y") is not None else b.val(who, "y", GROUND)
+                if who in vis:
+                    place(who, t + d, nx, ny, float(ac["s"]) if isinstance(ac.get("s"), (int, float)) else b.val(who, "s", 1.0))
                 for k in ("x", "y"):
                     if ac.get(k) is not None and pos(ac[k], k) is not None:
                         b.tween(who, k, t, t + d, pos(ac[k], k), _ease(ac))
@@ -352,8 +484,16 @@ def compile_chapter(plan, bts, prefix, b, hl, ws, last, no_text):
                     b.tween(who, prop, t, t + min(4.0, d), v, _ease(ac))
                 else:
                     b.step(who, prop, t, v)
+            elif do == "clear":
+                for oid in list(vis):
+                    if oid not in keep:
+                        retire(oid, t, "cleared on purpose")
             elif do in ("show", "hide"):
                 d = _dur(ac, 0.25)
+                if do == "show":
+                    place(who, t, b.val(who, "x", W / 2), b.val(who, "y", GROUND), b.val(who, "s", 1.0))
+                else:
+                    vis.pop(who, None)
                 b._push(who, "a", t, b.val(who, "a", 0 if do == "show" else 1.0))
                 b.tween(who, "a", t, t + d, 1.0 if do == "show" else 0.0)
             elif do == "count":
@@ -426,16 +566,22 @@ def compile_plans(chapters, beats_t, no_text=False):
         a["keys"] = {k: v for k, v in a["keys"].items() if v}
         actors.append(a)
     caps = [] if no_text else make_captions(beats_t, hl)
+    srt = make_captions(beats_t, hl, force=True)          # the subtitle file always has every line, even when words are hidden on screen
+    hidden = [bt for bt in beats_t if bt.no_text]
+    if hidden and not no_text:
+        _warn(ws, "captions and words are hidden in scene(s) " + ", ".join(str(bt.n) for bt in hidden[:12]) +
+              ("" if not getattr(hidden[0], "no_text_why", "") else f" (the visual notes say '{hidden[0].no_text_why}')"))
     ground = any((validate_plan(pl)[0].get("world") or {}).get("ground", True) is not False for pl, _ in chapters)
-    return {"duration": round(dur, 3), "captions": caps, "actors": actors, "ground": ground}, ws
+    return {"duration": round(dur, 3), "captions": caps, "srt": srt, "actors": actors, "ground": ground}, ws
 
 
 def beats_with_times(beats, durs):
     out, t = [], 0.0
-    from .planner import wants_no_text
+    from .planner import no_text_phrase
     for bt, d in zip(beats, durs):
         b = BeatT(bt["id"], bt["text"], t, d)
-        b.no_text = wants_no_text(bt)
+        b.no_text_why = no_text_phrase(bt)
+        b.no_text = bool(b.no_text_why)
         out.append(b)
         t += d
     return out
@@ -471,13 +617,17 @@ Declare every persistent thing in "cast" (hidden until an action shows it). Then
   {{"do":"chip","text":"SHORT LABEL","color":"blue|red|gold|green|gray|cream|teal|purple|orange","x":0.5,"y":0.27,"at":WHEN,"until":WHEN}}   (or "attach":{{"to":id,"dy":-150}} to follow an actor)
   {{"do":"stamp","text":"TOP SECRET","color":"red","x":..,"y":..,"at":WHEN}}
   {{"do":"flash","strength":0.5,"at":WHEN}}
-WHEN is "start", "end", a number of seconds into the beat, or a WORD that is spoken in that beat (the action starts when the word is said; use {{"word":"seven","nth":2}} for a repeated word). Add "after":0.3 to delay.
+  {{"do":"clear","at":WHEN}}                                                                  (everything that is not marked "keep": true leaves the stage)
+WHEN is "start", "end", a number of seconds into the beat, or a WORD that is spoken in that beat (copy it exactly from that beat's "text"; never use a word that only appears in the visual script, or the action will fire at the scene start) (the action starts when the word is said; use {{"word":"seven","nth":2}} for a repeated word). Add "after":0.3 to delay.
 
 HOW TO DIRECT (this is what makes it look good):
 - ONE world. Keep the main subject on stage across beats and let things change around it. Do not replace everything every beat.
 - Motion must mean something: arrivals, departures, a counter running up, a stamp landing, a line drawing, something breaking. No decorative bobbing.
 - Time actions to the exact word they illustrate. One clear visual idea per phrase; 1-4 actions per beat. Leave quiet beats quiet.
 - Use specific, concrete things from the story (the real car, the right building, the right object) and chips for names, places, dates and numbers.
+- COMPOSITION. Show at most 3 main things at once. When something new appears where something else is, the old thing must leave first (exit, hide or clear); the engine also fades out whatever a new thing lands on, so decide what stays. Mark the one subject that must stay as "keep": true in cast.
+- Use ONE window or browser at a time; never stack windows. Put UI pieces (inputs, buttons, code, nodes) inside a window only if they fit within it, otherwise show them without a window. Never put a person inside a window.
+- Spread things out: a left-centre-right row uses x 0.25 / 0.5 / 0.75. Keep the hero at scale 1.3 or more so it reads on a phone. Leave the top 20% empty for captions.
 - Max ~14 cast members per chapter. Chips: 1-3 words, ALL CAPS meaning. At most one or two chips on screen at once.
 - Scene changes: exit the old things (fade or slide) and enter the new ones at the transition word. Keep ground items on y "ground".
 - Never invent kinds or props. Use only the kinds below.

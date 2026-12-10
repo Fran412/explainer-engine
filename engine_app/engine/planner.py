@@ -145,6 +145,13 @@ NOTEXT_ALL_RE = re.compile(r"(?im)^\s*(?:no\s+(?:on[- ]screen\s+)?(?:captions?|t
                            r"|(?:captions?|text|words|subtitles)\s*[:=]\s*(?:off|none|no))\s*[.!]?\s*$")
 
 
+def no_text_phrase(beat):
+    """The words in a beat's visual notes that ask for no text ('' if none)."""
+    bits = [beat.get("visual") or ""] + [c.get("text", "") for c in (beat.get("cues") or []) if isinstance(c, dict)]
+    m = NOTEXT_RE.search(" | ".join(bits))
+    return m.group(0) if m else ""
+
+
 def wants_no_text(beat):
     """True when a beat's own visual direction (or one of its cues) asks for no words on screen."""
     bits = [beat.get("visual") or ""] + [c.get("text", "") for c in (beat.get("cues") or []) if isinstance(c, dict)]
@@ -220,13 +227,15 @@ class LLMPlanner:
     def __init__(self, model=None, api_key=None, chunk=12):
         prov = os.environ.get("PLANNER_PROVIDER", "").lower()
         if not prov:
-            prov = "openai" if (os.environ.get("OPENAI_API_KEY") and not os.environ.get("ANTHROPIC_API_KEY")) else "anthropic"
+            has_oa = os.environ.get("OPENAI_API_KEY") or os.environ.get("OPENROUTER_API_KEY")
+            prov = "openai" if (has_oa and not os.environ.get("ANTHROPIC_API_KEY")) else "anthropic"
         self.provider = prov
         self.chunk = chunk
         self.fallback = HeuristicPlanner()
         if prov == "openai":
-            self.key = _clean_key(api_key or os.environ.get("OPENAI_API_KEY"))
             self.base = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+            or_key = os.environ.get("OPENROUTER_API_KEY") if "openrouter.ai" in self.base else None   # OPENROUTER_API_KEY wins for OpenRouter
+            self.key = _clean_key(api_key or or_key or os.environ.get("OPENAI_API_KEY"))
             self.model = model or os.environ.get("PLANNER_MODEL", "gpt-6.2-sol")
             self.client = None
         else:
