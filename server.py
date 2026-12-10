@@ -218,7 +218,7 @@ def create(j: JobIn, x_token: str = Header(None)):
         raise HTTPException(400, "FISH_API_KEY is not set on the worker")
     if j.provider == "elevenlabs" and not os.environ.get("ELEVENLABS_API_KEY"):
         raise HTTPException(400, "ELEVENLABS_API_KEY is not set on the worker")
-    if j.planner == "llm" and not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("OPENAI_API_KEY")):
+    if j.planner == "llm" and not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("OPENAI_API_KEY") or os.environ.get("OPENROUTER_API_KEY")):
         raise HTTPException(400, "No planner key on the worker: set ANTHROPIC_API_KEY, or OPENAI_API_KEY with OPENAI_BASE_URL and PLANNER_MODEL")
     if j.style != "stage" and j.planner == "specs" and not j.specs:
         raise HTTPException(400, "Paste your specs JSON")
