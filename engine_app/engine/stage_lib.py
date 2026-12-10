@@ -71,6 +71,9 @@ SKIN = {"light": "#f0c4a3", "tan": "#d9a67d", "brown": "#a8714c", "dark": "#7a4a
 def k_person(c, p):
     outfit = p.get("outfit", "casual")
     base = col(p.get("coat", p.get("color", "blue")))
+    _r, _g, _b = _rgb(base)
+    if 0.299 * _r + 0.587 * _g + 0.114 * _b < 90:      # very dark clothes vanish on the dark stage
+        base = lite(base, 0.5)
     skin = SKIN.get(p.get("skin", ""), p.get("skin", "#e3b08f"))
     hair = p.get("hair", p.get("hat", "short"))
     hcol = col(p.get("hair_color", "#231a16"))

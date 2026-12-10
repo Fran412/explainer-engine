@@ -338,6 +338,9 @@ def compile_chapter(plan, bts, prefix, b, hl, ws, last, no_text):
         if no_text and a["kind"] in NO_TEXT_KINDS:
             continue
         props = clean_props(a.get("props"))
+        for k, full in (("w", W), ("h", H), ("dx", W), ("dy", H)):          # the AI sometimes gives sizes as fractions of the frame
+            if isinstance(props.get(k), (int, float)) and not isinstance(props[k], bool) and 0 < abs(props[k]) <= 2:
+                props[k] = props[k] * full
         for k in ("x", "y"):
             if a.get(k) is not None:
                 v = pos(a[k], k)
@@ -381,6 +384,25 @@ def compile_chapter(plan, bts, prefix, b, hl, ws, last, no_text):
         b.tween(aid, "a", t, t + 0.3, 0.0)
         _warn(ws, f"auto-cleared '{nice(aid)}' ({why})")
 
+    def avoid_keep(aid, x, y, s):
+        """If a new thing would land on a 'keep' actor (the main subject), slide it sideways to the nearest free spot."""
+        a = b.actors[aid]
+        if a["kind"] in EXEMPT_KINDS or a.get("attach") or not keep:
+            return x
+        obst = [_box(b.actors[k]["kind"], b.actors[k]["props"], b.val(k, "x", W / 2), b.val(k, "y", GROUND), b.val(k, "s", 1.0))
+                for k in keep if k in b.actors and k != aid and b.actors[k]["kind"] not in EXEMPT_KINDS]
+        hit = lambda xx: any(_inter(_box(a["kind"], a["props"], xx, y, s), o) / min(_area(_box(a["kind"], a["props"], xx, y, s)), _area(o)) > 0.12 for o in obst)
+        if not hit(x):
+            return x
+        w = _size(a["kind"], a["props"])[0] * s
+        lo, hi = w / 2 + 12, W - w / 2 - 12
+        for step in range(1, 40):
+            for cand in (x + step * 30, x - step * 30):
+                if lo <= cand <= hi and not hit(cand):
+                    _warn(ws, f"moved '{nice(aid)}' sideways so it does not cover the main subject")
+                    return cand
+        return x
+
     def place(aid, t, x, y, s):
         """Register an actor as visible at (x,y); fade out whatever it would sit on top of, and keep at most 5 things on screen."""
         a = b.actors[aid]
@@ -404,11 +426,21 @@ def compile_chapter(plan, bts, prefix, b, hl, ws, last, no_text):
             extra.remove(oldest)
             retire(oldest, t, "too many things on screen at once")
 
+    bidx = {int(x.n): i for i, x in enumerate(bts)}
+    touch, cur_bi = {}, -1
     for t, _qi, bt, ac in sorted(queue, key=lambda q: (q[0], q[1])):
             do = ac["do"]
             who = ids.get(ac.get("who"))
             if who is not None and who not in b.actors:
                 continue
+            bi = bidx.get(int(bt.n), 0)
+            if bi != cur_bi:                       # things nobody has used for two scenes leave on their own
+                cur_bi = bi
+                for oid in list(vis):
+                    if oid not in keep and bi - touch.get(oid, bi) >= 2:
+                        retire(oid, bt.t0 + 0.1, "not used for two scenes")
+            if who is not None and do in ("enter", "show", "move", "set", "count", "pulse"):
+                touch[who] = bi
             if do == "enter":
                 d, src = _dur(ac, 0.5), ac.get("from", "fade")
                 tx, ty = b.val(who, "x", W / 2), b.val(who, "y", GROUND)
@@ -416,6 +448,10 @@ def compile_chapter(plan, bts, prefix, b, hl, ws, last, no_text):
                     tx = pos(ac["x"], "x")
                 if ac.get("y") is not None and pos(ac["y"], "y") is not None:
                     ty = pos(ac["y"], "y")
+                nx_ = avoid_keep(who, tx, ty, b.val(who, "s", 1.0))
+                if nx_ != tx:
+                    tx = nx_
+                    b.actors[who]["props"]["x"] = tx
                 place(who, t, tx, ty, b.val(who, "s", 1.0))
                 b.step(who, "a", t, 0)
                 b._push(who, "a", t + min(0.2, d), 1.0)
@@ -628,6 +664,9 @@ HOW TO DIRECT (this is what makes it look good):
 - COMPOSITION. Show at most 3 main things at once. When something new appears where something else is, the old thing must leave first (exit, hide or clear); the engine also fades out whatever a new thing lands on, so decide what stays. Mark the one subject that must stay as "keep": true in cast.
 - Use ONE window or browser at a time; never stack windows. Put UI pieces (inputs, buttons, code, nodes) inside a window only if they fit within it, otherwise show them without a window. Never put a person inside a window.
 - Spread things out: a left-centre-right row uses x 0.25 / 0.5 / 0.75. Keep the hero at scale 1.3 or more so it reads on a phone. Leave the top 20% empty for captions.
+- Never show an empty window or browser: put real content in it (a code, input, chat, table or node actor positioned inside it) or leave the window out. For code use the "code" kind, not a window.
+- Sizes (w, h, dx, dy) are in PIXELS of a 1024x576 frame, for example a window w 560 h 340; never fractions. Only x, y are fractions.
+- Things you do not touch for two scenes fade out on their own, so mention a thing again (move, set, pulse) if it should stay, or mark it "keep": true.
 - Max ~14 cast members per chapter. Chips: 1-3 words, ALL CAPS meaning. At most one or two chips on screen at once.
 - Scene changes: exit the old things (fade or slide) and enter the new ones at the transition word. Keep ground items on y "ground".
 - Never invent kinds or props. Use only the kinds below.
@@ -715,3 +754,62 @@ class HeuristicDirector:
 
     def plan(self, beats_t, visuals=""):
         return [(self.plan_chapter(beats_t), beats_t)]
+
+
+# ------------------------------------------------------------------------------------------------ paste-in mode (any chat AI)
+def external_prompt(beats, visuals=""):
+    """A complete prompt to paste into ChatGPT / Claude / Gemini. Its reply goes back into the engine as the plan."""
+    payload = {"beats": [{"n": b["id"], "seconds": round(max(2.5, len(b["text"].split()) / 2.7 + 0.5), 1), "text": b["text"]} for b in beats]}
+    vs = (visuals or "").strip()
+    return (system_prompt() +
+            "\n\nNARRATION. Direct every beat below; use the beat numbers as the \"n\" values. Seconds are approximate.\n" +
+            json.dumps(payload, ensure_ascii=False, indent=1) +
+            (f"\n\nVISUAL NOTES FROM THE CREATOR (follow them where they apply):\n{vs[:6000]}" if vs else "") +
+            "\n\nREPLY WITH THE JSON OBJECT ONLY: no explanation, no markdown fences. Cover every beat. Keep cast to at most 18 things and let old things leave as the story moves on.")
+
+
+def plans_from_text(raw):
+    """Pasted reply (text, fenced or not) -> a list of plan dicts. Accepts one plan, a list of plans, or {"plans": [...]}."""
+    if isinstance(raw, (dict, list)):
+        data = raw
+    else:
+        txt = re.sub(r"^```(?:json)?|```$", "", str(raw).strip(), flags=re.M).strip()
+        data = None
+        for a, b in (("{", "}"), ("[", "]")):
+            i, j = txt.find(a), txt.rfind(b)
+            if 0 <= i < j:
+                try:
+                    data = json.loads(txt[i:j + 1])
+                    break
+                except json.JSONDecodeError:
+                    continue
+        if data is None:
+            raise ValueError("no JSON found in the pasted reply")
+    if isinstance(data, dict) and isinstance(data.get("plans"), list):
+        data = data["plans"]
+    plans = data if isinstance(data, list) else [data]
+    plans = [p for p in plans if isinstance(p, dict) and isinstance(p.get("beats"), list)]
+    if not plans:
+        raise ValueError('the reply has no plan: it needs a "beats" list')
+    return plans
+
+
+def chapters_from_plans(plans, bts):
+    if len(plans) == 1:
+        return [(plans[0], bts)]
+    out, used = [], set()
+    for pl in plans:
+        ns = set()
+        for b in pl.get("beats", []):
+            try:
+                ns.add(int(b.get("n")))
+            except (TypeError, ValueError):
+                pass
+        part = [bt for bt in bts if int(bt.n) in ns and int(bt.n) not in used]
+        if part:
+            out.append((pl, part))
+            used |= {int(bt.n) for bt in part}
+    rest = [bt for bt in bts if int(bt.n) not in used]
+    if rest and out:
+        out[-1] = (out[-1][0], sorted(out[-1][1] + rest, key=lambda x: x.t0))
+    return out or [(plans[0], bts)]

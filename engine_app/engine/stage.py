@@ -104,14 +104,15 @@ def T(x, y, s, size, fill="#fff", anchor="middle", ls=0.0, op=1.0):
 
 
 def rich(cx, y, words, size, ls=0.0, op=1.0, dy=0.0):
-    """words: [(word, color)]. Centered, word by word (no reliance on tspan anchoring)."""
-    full = " ".join(w for w, _ in words)
-    x = cx - tw(full, size, ls) / 2
-    out, pre = "", ""
-    for w, col in words:
-        px = x + (tw(pre + " ", size, ls) + ls if pre else 0)
-        out += T(px, y + dy, w, size, col, "start", ls, op)
-        pre = (pre + " " + w) if pre else w
+    """words: [(word, color)]. Centred; every word is placed on its own with a fixed gap, so renderers that measure
+    glyphs slightly wider than we do (hinting) cannot make long words run into the next one."""
+    gap = size * 0.32 + ls
+    ws_ = [tw(w, size, ls) * 1.03 + 1.0 for w, _ in words]
+    x = cx - (sum(ws_) + gap * (len(ws_) - 1)) / 2
+    out = ""
+    for (w, col_), wd in zip(words, ws_):
+        out += T(x, y + dy, w, size, col_, "start", ls, op)
+        x += wd + gap
     return out
 
 
