@@ -72,6 +72,7 @@ class JobIn(BaseModel):
     planner: str = "heuristic"      # llm | heuristic | specs
     specs: Optional[list] = None    # required when planner == "specs"
     style: str = "classic"          # classic | stage (one continuous directed scene, beta)
+    plan: Optional[Any] = None      # stage + planner "plan": the JSON reply pasted from a chat AI
     text: str = "on"                # on | off  (off = no captions or on-screen words anywhere)
     limit: Optional[int] = None     # test run: first N scenes
     workers: Optional[int] = None
@@ -169,6 +170,7 @@ def run_job(job_id, cmd, env):
 class PromptIn(BaseModel):
     script: str
     visuals: str = ""
+    style: str = "classic"
 
 
 @app.post("/prompt")
@@ -187,6 +189,10 @@ def make_prompt(j: PromptIn, x_token: str = Header(None)):
     bad = S.check_beats(beats)
     if bad:
         raise HTTPException(400, bad)
+    if j.style == "stage":
+        from engine import director as _D
+        return {"beats": len(beats), "prompt": _D.external_prompt(beats, (j.visuals or "")[:MAX_CHARS]),
+                "preview": [b["text"][:90] + ("..." if len(b["text"]) > 90 else "") for b in beats[:3]]}
     return {"beats": len(beats), "prompt": promptkit.build_prompt(beats, (j.visuals or "")[:MAX_CHARS]),
             "preview": [b["text"][:90] + ("..." if len(b["text"]) > 90 else "") for b in beats[:3]]}
 
@@ -212,7 +218,7 @@ def create(j: JobIn, x_token: str = Header(None)):
         raise HTTPException(400, _bad)
     if j.provider not in ("fish", "elevenlabs", "mock", "none"):
         raise HTTPException(400, "Unknown voice provider")
-    if j.planner not in ("llm", "heuristic", "specs"):
+    if j.planner not in ("llm", "heuristic", "specs", "plan"):
         raise HTTPException(400, "Unknown planner")
     if j.provider == "fish" and not os.environ.get("FISH_API_KEY"):
         raise HTTPException(400, "FISH_API_KEY is not set on the worker")
@@ -222,6 +228,18 @@ def create(j: JobIn, x_token: str = Header(None)):
         raise HTTPException(400, "No planner key on the worker: set ANTHROPIC_API_KEY, or OPENAI_API_KEY with OPENAI_BASE_URL and PLANNER_MODEL")
     if j.style != "stage" and j.planner == "specs" and not j.specs:
         raise HTTPException(400, "Paste your specs JSON")
+    if j.planner == "plan":
+        if j.style != "stage":
+            raise HTTPException(400, "A pasted plan needs the Stage visual style")
+        if not j.plan:
+            raise HTTPException(400, "Paste the plan JSON from your chat AI")
+        if ENGINE not in sys.path:
+            sys.path.insert(0, ENGINE)
+        from engine import director as _Dr
+        try:
+            _Dr.plans_from_text(j.plan)
+        except Exception as e:
+            raise HTTPException(400, f"Could not read the pasted plan: {e}")
     if any(JOBS[k]["status"] in ("queued", "running") for k in JOBS) and sum(1 for k in JOBS if JOBS[k]["status"] == "queued") >= 3:
         raise HTTPException(429, "Worker is busy, try again in a few minutes")
     cleanup()
@@ -244,6 +262,10 @@ def create(j: JobIn, x_token: str = Header(None)):
         cmd += ["--visuals", vp]
     if j.style == "stage":
         cmd += ["--style", "stage", "--planner", "llm" if j.planner == "llm" else "heuristic"]
+        if j.planner == "plan":
+            pp = os.path.join(out, "input_plan.json")
+            open(pp, "w", encoding="utf-8").write(j.plan if isinstance(j.plan, str) else json.dumps(j.plan))
+            cmd += ["--plan", pp]
     elif j.planner == "specs":
         specs_path = os.path.join(out, "input_specs.json")
         json.dump(j.specs, open(specs_path, "w"))
