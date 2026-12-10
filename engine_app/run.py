@@ -153,13 +153,13 @@ def main():
         chapters = (Dr.LLMDirector().plan(bts, visuals) if mode == "llm" else Dr.HeuristicDirector().plan(bts, visuals))
         json.dump([c[0] for c in chapters], open(os.path.join(a.out, "plan.json"), "w"), indent=1)
         spec, warns = Dr.compile_plans(chapters, bts, no_text=no_text)
-        for w in warns[:12]:
+        for w in warns[:25]:
             print("  note:", w)
         final = St.render(spec, os.path.join(a.out, "video.mp4"), a.fps, workers=a.workers or max(1, min(os.cpu_count() or 1, 4)),
                           audio=list(zip(audio, durs)) if audio else None)
         t = 0.0
         with open(os.path.join(a.out, "captions.srt"), "w") as fh:
-            for i, c in enumerate(spec["captions"]):
+            for i, c in enumerate(spec.get("srt") or spec["captions"]):
                 fh.write(f"{i + 1}\n{Rn.srt_time(c['t0'])} --> {Rn.srt_time(c['t1'])}\n{c['text']}\n\n")
         print("\nDONE:", final, f"({sum(durs):.0f}s)")
         return
