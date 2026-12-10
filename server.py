@@ -9,7 +9,7 @@ Env vars:
   MAX_SCRIPT_CHARS    default 30000
 """
 import hmac, hashlib, json, os, re, shutil, subprocess, sys, threading, time, uuid
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
