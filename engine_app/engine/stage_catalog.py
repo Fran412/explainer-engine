@@ -77,7 +77,16 @@ def ui():
             ("loader", P(), 1.8, 130, "loader"), ("pricing", P(name="PRO", price="$12", hl=True), 0.8, 130, "pricing"), ("tabs", P(items=["Overview", "Usage", "Billing"]), 1.2, 130, "tabs")]
 
 
-SHEETS = {"ui": ui, "people": people, "places": places, "vehicles": vehicles, "objects": objects, "icons": icons, "data": data}
+def mech():
+    toaster = ("<rect x='-70' y='-30' width='140' height='80' rx='14' fill='#c0c7d9' stroke='#ffffff' stroke-width='3'/><rect x='-45' y='-44' width='34' height='20' rx='4' fill='#3a4570'/>"
+               "<rect x='11' y='-44' width='34' height='20' rx='4' fill='#3a4570'/><circle cx='55' cy='20' r='7' fill='#ff7a1a'/>")
+    return [("pot", P(water=0.6, boil=1.0, rice=0.5), 0.95, 56, "pot (boiling)"), ("flame", P(), 1.0, 56, "flame"), ("steam", P(), 1.0, 56, "steam"),
+            ("droplet", P(), 1.2, 110, "droplet"), ("thermometer", P(value=0.7, label="TEMP"), 0.85, 120, "thermometer"), ("magnet", P(strength=1.0), 1.0, 110, "magnet"),
+            ("spring", P(compress=0.3), 1.0, 110, "spring"), ("lever", P(on=0.5, label="SWITCH"), 1.0, 110, "lever"), ("gears", P(), 1.2, 110, "gears"),
+            ("svg", P(svg=toaster), 0.9, 110, "svg (custom)")]
+
+
+SHEETS = {"mech": mech, "ui": ui, "people": people, "places": places, "vehicles": vehicles, "objects": objects, "icons": icons, "data": data}
 
 
 def sheet_png(name, t=0.6, cols=4, cw=330, ch=260):

@@ -131,6 +131,8 @@ def _safe_val(k, v, depth=0):
     if isinstance(v, bool) or isinstance(v, (int, float)):
         return v if not isinstance(v, float) or math.isfinite(v) else 0
     if isinstance(v, str):
+        if k == "svg":
+            return v[:12000]
         if k in COLORISH:
             return v if (HEX.match(v) or v in NAMED) else None
         return v[:90]
@@ -176,6 +178,11 @@ def validate_plan(plan):
         if kind not in S.KINDS:
             _warn(ws, f"cast '{a['id']}': unknown kind '{kind}', replaced by a question icon")
             a = dict(a, kind="icon", props={"name": "question"})
+        if kind == "svg":
+            from .stage_svg import sanitize
+            if not sanitize((a.get("props") or {}).get("svg", "")):
+                _warn(ws, f"cast '{a['id']}': the custom drawing was empty or not allowed, replaced by a question icon")
+                a = dict(a, kind="icon", props={"name": "question"})
         seen.add(a["id"])
         cast.append(a)
     ids = {a["id"] for a in cast}
@@ -198,9 +205,9 @@ def validate_plan(plan):
 # ------------------------------------------------------------------------------------------------ compiler
 VERBS = {"enter", "exit", "move", "set", "show", "hide", "chip", "count", "stamp", "flash", "pulse", "clear"}
 # ------------------------------------------------------------------------------------------------ layout manager
-GROUND_KINDS = {"person", "crowd", "building", "workshop", "lamp", "car", "car_coupe", "car_vintage", "f1", "truck", "bus", "van", "ship", "laptop",
+GROUND_KINDS = {"flame", "pot", "person", "crowd", "building", "workshop", "lamp", "car", "car_coupe", "car_vintage", "f1", "truck", "bus", "van", "ship", "laptop",
                 "server", "tv", "table", "docstack", "signboard"}
-EXEMPT_KINDS = {"halo", "hill", "skyline", "road", "water", "cloud", "tree", "ecg", "sparkle", "burst", "ripple", "flash", "chip", "stamp", "text", "title",
+EXEMPT_KINDS = {"flame", "steam", "halo", "hill", "skyline", "road", "water", "cloud", "tree", "ecg", "sparkle", "burst", "ripple", "flash", "chip", "stamp", "text", "title",
                 "cursor", "deaths", "badge", "kbd", "arrow", "flow", "xmark", "clapper", "number", "loader"}
 UI_CHILDREN = {"input", "button", "toggle", "dropdown", "code", "terminal", "filetree", "table", "chat", "toast", "node", "tile", "tabs", "pricing", "chart",
                "counter", "bar", "gauge", "icon", "panel", "document", "money", "phone", "timeline"}
@@ -211,7 +218,8 @@ FIXED_SIZES = {"person": (60, 140), "workshop": (340, 200), "lamp": (30, 170), "
                "f1": (290, 80), "truck": (230, 115), "bus": (265, 96), "van": (200, 95), "ship": (300, 100), "laptop": (170, 100), "tv": (152, 100),
                "table": (220, 80), "docstack": (90, 50), "signboard": (160, 110), "plane": (270, 70), "rocket": (90, 190), "document": (84, 110),
                "phone": (60, 112), "node": (200, 64), "button": (130, 40), "toggle": (110, 26), "toast": (260, 52), "pricing": (190, 250), "tabs": (260, 40),
-               "chart": (300, 170), "gauge": (190, 110)}
+               "chart": (300, 170), "gauge": (190, 110), "flame": (60, 90), "pot": (170, 120), "thermometer": (50, 160), "magnet": (100, 130),
+               "spring": (70, 130), "lever": (112, 110), "droplet": (60, 70), "gears": (120, 100), "svg": (200, 200)}
 
 
 def _size(kind, p):
@@ -390,7 +398,7 @@ def compile_chapter(plan, bts, prefix, b, hl, ws, last, no_text):
         if a["kind"] in EXEMPT_KINDS or a.get("attach") or not keep:
             return x
         obst = [_box(b.actors[k]["kind"], b.actors[k]["props"], b.val(k, "x", W / 2), b.val(k, "y", GROUND), b.val(k, "s", 1.0))
-                for k in keep if k in b.actors and k != aid and b.actors[k]["kind"] not in EXEMPT_KINDS]
+                for k in keep if k in vis and k in b.actors and k != aid and b.actors[k]["kind"] not in EXEMPT_KINDS]
         hit = lambda xx: any(_inter(_box(a["kind"], a["props"], xx, y, s), o) / min(_area(_box(a["kind"], a["props"], xx, y, s)), _area(o)) > 0.12 for o in obst)
         if not hit(x):
             return x
@@ -427,6 +435,11 @@ def compile_chapter(plan, bts, prefix, b, hl, ws, last, no_text):
             retire(oldest, t, "too many things on screen at once")
 
     bidx = {int(x.n): i for i, x in enumerate(bts)}
+    last_ref = {}                                   # the last scene in which the plan still does something with each actor
+    for _t, _qi, _bt, _ac in queue:
+        _w = ids.get(_ac.get("who"))
+        if _w is not None:
+            last_ref[_w] = max(last_ref.get(_w, -1), bidx.get(int(_bt.n), 0))
     touch, cur_bi = {}, -1
     for t, _qi, bt, ac in sorted(queue, key=lambda q: (q[0], q[1])):
             do = ac["do"]
@@ -437,7 +450,7 @@ def compile_chapter(plan, bts, prefix, b, hl, ws, last, no_text):
             if bi != cur_bi:                       # things nobody has used for two scenes leave on their own
                 cur_bi = bi
                 for oid in list(vis):
-                    if oid not in keep and bi - touch.get(oid, bi) >= 2:
+                    if oid not in keep and bi - touch.get(oid, bi) >= 2 and last_ref.get(oid, -1) < bi:
                         retire(oid, bt.t0 + 0.1, "not used for two scenes")
             if who is not None and do in ("enter", "show", "move", "set", "count", "pulse"):
                 touch[who] = bi
@@ -670,6 +683,7 @@ HOW TO DIRECT (this is what makes it look good):
 - Max ~14 cast members per chapter. Chips: 1-3 words, ALL CAPS meaning. At most one or two chips on screen at once.
 - Scene changes: exit the old things (fade or slide) and enter the new ones at the transition word. Keep ground items on y "ground".
 - Never invent kinds or props. Use only the kinds below.
+- NEVER use an unrelated icon as a stand-in for a real object (a gear is not a rice cooker, a padlock is not a magnet). Use a specific kind from the list, or draw it yourself with the "svg" kind.
 - If the visual script asks for no text, no words or no captions for a part, set "text": "none" on that beat (the engine then shows no captions or chips for it). Otherwise omit it.
 
 KINDS (anchor: ground = origin at the ground line; float = origin at the centre):

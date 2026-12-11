@@ -566,4 +566,4 @@ def render(spec, out, fps=30, workers=1, audio=None, quiet=False):
 
 
 # more drawing kinds (people, buildings, vehicles, objects, icons, charts, effects, scenery)
-from . import stage_lib, stage_lib2, stage_ui  # noqa: E402,F401
+from . import stage_lib, stage_lib2, stage_ui, stage_lib3, stage_svg  # noqa: E402,F401
