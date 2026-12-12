@@ -110,6 +110,14 @@ def main():
         print("Prompt written to", pp, "- paste it into ChatGPT or Claude, then save the JSON reply as specs.json")
         return
     json.dump(beats, open(os.path.join(a.out, "beats.json"), "w"), indent=1)
+    project_plans = None
+    if a.style == "stage" and a.plan:
+        from engine import director as _Dp
+        project_plans = _Dp.plans_from_text(open(a.plan, encoding="utf-8").read())
+        own = _Dp.beats_from_plans(project_plans)
+        if own:
+            beats = own[:a.limit] if a.limit else own
+            print(f"Project file: {len(beats)} scenes with their own narration.", flush=True)
     # 1) plan
     specs = []
     if a.style != "stage":

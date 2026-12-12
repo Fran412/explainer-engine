@@ -371,7 +371,7 @@ def compile_chapter(plan, bts, prefix, b, hl, ws, last, no_text):
             bt = None
         if bt is None:
             continue
-        if str(pb.get("text", "")).strip().lower() in ("none", "off", "hide"):
+        if pb.get("no_words") is True or str(pb.get("text", "")).strip().lower() in ("none", "off", "hide"):
             bt.no_text = True
         if isinstance(pb.get("hl"), list):
             hl[bt.n] = [str(x) for x in pb["hl"]][:6]
@@ -684,7 +684,7 @@ HOW TO DIRECT (this is what makes it look good):
 - Scene changes: exit the old things (fade or slide) and enter the new ones at the transition word. Keep ground items on y "ground".
 - Never invent kinds or props. Use only the kinds below.
 - NEVER use an unrelated icon as a stand-in for a real object (a gear is not a rice cooker, a padlock is not a magnet). Use a specific kind from the list, or draw it yourself with the "svg" kind.
-- If the visual script asks for no text, no words or no captions for a part, set "text": "none" on that beat (the engine then shows no captions or chips for it). Otherwise omit it.
+- If the visual script asks for no text, no words or no captions for a part, set "no_words": true on that beat (the engine then shows no captions or chips for it). Otherwise omit it.
 
 KINDS (anchor: ground = origin at the ground line; float = origin at the centre):
 {kd}
@@ -827,3 +827,20 @@ def chapters_from_plans(plans, bts):
     if rest and out:
         out[-1] = (out[-1][0], sorted(out[-1][1] + rest, key=lambda x: x.t0))
     return out or [(plans[0], bts)]
+
+
+def beats_from_plans(plans):
+    """A 'project' carries its own narration: every plan beat has a "text". Returns [{"id": n, "text": ...}] sorted, or None if any text is missing."""
+    seen, out = set(), []
+    for pl in plans:
+        for b in pl.get("beats", []):
+            try:
+                n = int(b.get("n"))
+            except (TypeError, ValueError):
+                return None
+            t = str(b.get("text", "")).strip()
+            if not t or n in seen:
+                return None
+            seen.add(n)
+            out.append({"id": n, "text": t[:600]})
+    return sorted(out, key=lambda x: x["id"]) or None

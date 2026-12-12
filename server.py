@@ -206,6 +206,17 @@ def health():
 def create(j: JobIn, x_token: str = Header(None)):
     auth(x_token)
     script = j.script.strip()
+    if j.planner == "plan" and j.style == "stage" and j.plan:
+        # a project file carries its own narration: use it, so beat numbers always match the plan
+        if ENGINE not in sys.path:
+            sys.path.insert(0, ENGINE)
+        try:
+            from engine import director as _Dp
+            own = _Dp.beats_from_plans(_Dp.plans_from_text(j.plan))
+            if own:
+                script = "\n\n".join(b["text"] for b in own)
+        except Exception:
+            pass
     if len(script.split()) < 8:
         raise HTTPException(400, "Script is too short")
     if len(script) > MAX_CHARS:
