@@ -8,7 +8,8 @@ Env vars:
   ENGINE_DIR          folder containing run.py (default ./engine_app)
   MAX_SCRIPT_CHARS    default 30000
 """
-import hmac, hashlib, json, os, re, shutil, subprocess, sys, threading, time, uuid
+import hmac
+import signal, hashlib, json, os, re, shutil, subprocess, sys, threading, time, uuid
 from typing import Any, Optional
 
 from fastapi import FastAPI, Header, HTTPException
@@ -44,6 +45,29 @@ ID_RE = re.compile(r"[0-9a-f]{32}")
 FILES = {"video.mp4", "captions.srt", "voiceover.wav", "specs.json", "plan.json"}
 JOBS = {}
 RUN_LOCK = threading.Semaphore(1)   # one render at a time (CPU bound)
+RUNNING = {}                        # job id -> running process (so a job can be stopped)
+CANCELLED = set()
+
+
+def _kill_tree(p):
+    """Stop a render and everything it started (voice, ffmpeg, worker processes)."""
+    try:
+        if os.name == "posix":
+            os.killpg(os.getpgid(p.pid), signal.SIGTERM)
+        else:
+            p.terminate()
+    except Exception:  # noqa
+        pass
+    try:
+        p.wait(timeout=4)
+    except Exception:  # noqa
+        try:
+            if os.name == "posix":
+                os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+            else:
+                p.kill()
+        except Exception:  # noqa
+            pass
 app = FastAPI(title="Explainer worker")
 
 
@@ -124,14 +148,22 @@ def run_job(job_id, cmd, env):
     job = JOBS[job_id]
     out = os.path.join(DATA, job_id)
     with RUN_LOCK:
+        if job_id in CANCELLED:
+            job.update(status="failed", stage="Stopped", error="Stopped by you.")
+            save_state(job_id)
+            return
         job.update(status="running", stage="Starting...")
         save_state(job_id)
         scene_done = 0
         try:
             p = subprocess.Popen(cmd, cwd=ENGINE, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                 text=True, encoding="utf-8", errors="replace",
+                                 text=True, encoding="utf-8", errors="replace", start_new_session=(os.name == "posix"),
                                  preexec_fn=_lower_priority if (os.name == "posix" and NICE) else None)
+            RUNNING[job_id] = p
             for line in p.stdout:
+                if job_id in CANCELLED:
+                    _kill_tree(p)
+                    break
                 line = line.rstrip()
                 job["log"] = (job["log"] + [line])[-60:]
                 if line.startswith("Directing"):
@@ -155,7 +187,10 @@ def run_job(job_id, cmd, env):
                     job["stage"] = f"Rendering {scene_done}/{m.group(2)}"
                     save_state(job_id)
             p.wait()
-            if p.returncode == 0 and os.path.exists(os.path.join(out, "video.mp4")):
+            RUNNING.pop(job_id, None)
+            if job_id in CANCELLED:
+                job.update(status="failed", stage="Stopped", error="Stopped by you.")
+            elif p.returncode == 0 and os.path.exists(os.path.join(out, "video.mp4")):
                 job.update(status="done", progress=100, stage="Done")
             elif p.returncode in (-9, 137):
                 job.update(status="failed", stage="Failed", error=INTERRUPTED)
@@ -316,6 +351,32 @@ def status(job_id: str, x_token: str = Header(None)):
                 u = f"/download/{job_id}/{name}?exp={exp}&sig={sign(job_id, name, exp)}"
                 res["downloads"].append({"name": name, "url": u, "view": u + "&inline=1"})
     return res
+
+
+class CancelIn(BaseModel):
+    id: Optional[str] = None
+
+
+@app.post("/cancel")
+def cancel(j: CancelIn, x_token: str = Header(None)):
+    """Stop one job (id given) or every queued/running job (no id). Frees the worker."""
+    auth(x_token)
+    if j.id is not None and not ID_RE.fullmatch(j.id):
+        raise HTTPException(400, "bad id")
+    ids = [j.id] if j.id else [k for k, s in JOBS.items() if s.get("status") in ("queued", "running")]
+    stopped = []
+    for k in ids:
+        s = JOBS.get(k)
+        if not s or s.get("status") not in ("queued", "running"):
+            continue
+        CANCELLED.add(k)
+        if s.get("status") == "queued":
+            s.update(status="failed", stage="Stopped", error="Stopped by you.")
+            save_state(k)
+        elif k in RUNNING:
+            threading.Thread(target=_kill_tree, args=(RUNNING[k],), daemon=True).start()
+        stopped.append(k)
+    return {"stopped": stopped}
 
 
 @app.get("/download/{job_id}/{name}")
