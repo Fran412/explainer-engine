@@ -81,6 +81,7 @@ def main():
     ap.add_argument("--max-shot", type=float, default=2.3, help="longest a shot may stay on one camera angle (seconds)")
     ap.add_argument("--style", choices=["classic", "stage"], default="classic", help="stage = one continuous story scene directed by the AI (beta)")
     ap.add_argument("--plan", help="stage style: use this pasted plan (JSON from a chat AI) instead of calling the AI director")
+    ap.add_argument("--voice-only", action="store_true", help="make only the voiceover + timing.json + captions.srt (no video); the visuals are made elsewhere")
     ap.add_argument("--no-text", action="store_true", help="hide ALL captions and on-screen words in the video (captions.srt is still written)")
     ap.add_argument("--qa", help="measure how much a video moves (per-second motion report) and exit")
     ap.add_argument("--catalog", action="store_true")
@@ -120,7 +121,7 @@ def main():
             print(f"Project file: {len(beats)} scenes with their own narration.", flush=True)
     # 1) plan
     specs = []
-    if a.style != "stage":
+    if a.style != "stage" and not a.voice_only:
         if a.specs:
             specs = [P.validate(s, b["text"]) for s, b in zip(json.load(open(a.specs)), beats)]
             if len(specs) < len(beats):
@@ -149,6 +150,32 @@ def main():
                 durs.append(max(2.0, beats[i + 1]["start"] - b["start"]))
             else:
                 durs.append(max(2.5, len(b["text"].split()) / 2.7 + 0.5))
+    if a.voice_only:
+        import subprocess
+        from engine import director as _Dv
+        os.makedirs(a.out, exist_ok=True)
+        if not audio:
+            sys.exit("Voice only needs a real voice (not --tts none).")
+        wavs = []
+        for i, (src, secs) in enumerate(zip(audio, durs)):
+            w = os.path.join(a.out, f"_a{i:03d}.wav")
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", src, "-af", "apad", "-t", f"{secs:.3f}", "-ar", "44100", "-ac", "2", w], check=True)
+            wavs.append(w)
+        lst = os.path.join(a.out, "_audio_list.txt")
+        with open(lst, "w") as fh:
+            for w in wavs:
+                fh.write("file '" + w.replace("\\", "/") + "'\n")
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy", os.path.join(a.out, "voiceover.wav")], check=True)
+        for w in wavs + [lst]:
+            os.remove(w)
+        bts = _Dv.beats_with_times(beats, durs)
+        json.dump({"total": round(sum(durs), 3), "beats": [{"n": b.n, "start": round(b.t0, 3), "dur": round(b.dur, 3), "text": b.text} for b in bts]},
+                  open(os.path.join(a.out, "timing.json"), "w"), indent=1, ensure_ascii=False)
+        with open(os.path.join(a.out, "captions.srt"), "w") as fh:
+            for i, c in enumerate(_Dv.make_captions(bts, {}, force=True)):
+                fh.write(f"{i + 1}\n{Rn.srt_time(c['t0'])} --> {Rn.srt_time(c['t1'])}\n{c['text']}\n\n")
+        print(f"\nDONE: voiceover only ({sum(durs):.0f}s, {len(beats)} scenes)", flush=True)
+        return
     # 3) render + assemble
     no_text = a.no_text or P.visuals_ask_no_text_everywhere(visuals)
     if no_text:

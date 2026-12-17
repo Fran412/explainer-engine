@@ -42,7 +42,7 @@ TTS_SPEED = os.environ.get("WORKER_TTS_SPEED", "1.0")                  # 1.0 nor
 HYPE = os.environ.get("WORKER_HYPE", "1") != "0"                      # high-energy look: caption chunks, camera moves, short shots
 MAX_SHOT = os.environ.get("WORKER_MAX_SHOT", "2.3")
 ID_RE = re.compile(r"[0-9a-f]{32}")
-FILES = {"video.mp4", "captions.srt", "voiceover.wav", "specs.json", "plan.json"}
+FILES = {"video.mp4", "captions.srt", "voiceover.wav", "timing.json", "specs.json", "plan.json"}
 JOBS = {}
 RUN_LOCK = threading.Semaphore(1)   # one render at a time (CPU bound)
 RUNNING = {}                        # job id -> running process (so a job can be stopped)
@@ -95,6 +95,7 @@ class JobIn(BaseModel):
     model: str = ""
     planner: str = "heuristic"      # llm | heuristic | specs
     specs: Optional[list] = None    # required when planner == "specs"
+    mode: str = "video"             # video | voice (voice = only the voiceover, timing.json and captions.srt; the visuals are made elsewhere)
     style: str = "classic"          # classic | stage (one continuous directed scene, beta)
     plan: Optional[Any] = None      # stage + planner "plan": the JSON reply pasted from a chat AI
     text: str = "on"                # on | off  (off = no captions or on-screen words anywhere)
@@ -190,7 +191,7 @@ def run_job(job_id, cmd, env):
             RUNNING.pop(job_id, None)
             if job_id in CANCELLED:
                 job.update(status="failed", stage="Stopped", error="Stopped by you.")
-            elif p.returncode == 0 and os.path.exists(os.path.join(out, "video.mp4")):
+            elif p.returncode == 0 and (os.path.exists(os.path.join(out, "video.mp4")) or ("--voice-only" in cmd and os.path.exists(os.path.join(out, "voiceover.wav")))):
                 job.update(status="done", progress=100, stage="Done")
             elif p.returncode in (-9, 137):
                 job.update(status="failed", stage="Failed", error=INTERRUPTED)
@@ -241,6 +242,8 @@ def health():
 def create(j: JobIn, x_token: str = Header(None)):
     auth(x_token)
     script = j.script.strip()
+    if j.mode == "voice":
+        j.planner, j.style, j.plan, j.specs = "heuristic", "classic", None, None
     if j.planner == "plan" and j.style == "stage" and j.plan:
         # a project file carries its own narration: use it, so beat numbers always match the plan
         if ENGINE not in sys.path:
@@ -322,6 +325,8 @@ def create(j: JobIn, x_token: str = Header(None)):
         cmd += ["--no-text"]
     if j.limit:
         cmd += ["--limit", str(max(1, min(j.limit, 200)))]
+    if j.mode == "voice":
+        cmd += ["--voice-only"]
     JOBS[job_id] = {"status": "queued", "progress": 0, "stage": "Queued", "log": [], "error": None, "created": time.time()}
     save_state(job_id)
     threading.Thread(target=run_job, args=(job_id, cmd, os.environ.copy()), daemon=True).start()
@@ -336,7 +341,7 @@ def status(job_id: str, x_token: str = Header(None)):
     out = os.path.join(DATA, job_id)
     job = JOBS.get(job_id)
     if not job:
-        if os.path.exists(os.path.join(out, "video.mp4")):
+        if os.path.exists(os.path.join(out, "video.mp4")) or os.path.exists(os.path.join(out, "timing.json")):
             job = {"status": "done", "progress": 100, "stage": "Done", "log": [], "error": None}
         else:
             raise HTTPException(404, "Job not found. The worker most likely restarted (out of memory on a small plan) and lost it. "
